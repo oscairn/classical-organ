@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2021"
+license = "AGPL-3.0-or-later"
+rust-version = "1.95"
+
+[workspace.dependencies]
+# The SDK, at the commit oscairn/effects uses (sdk/rust/oscairn-plugin of oscairn/oscairn).
+oscairn-plugin = { git = "https://github.com/oscairn/oscairn", rev = "f04b9455f49206656079f952cb52c6675ab9a90a" }
+# The layout reader the plugin check and the UI use, at a commit that knows `item-picker` (tests only).
+oscairn-layout = { git = "https://github.com/oscairn/oscairn", rev = "a4ab3e27b0ceca6262078bebf1d82f798ec03748" }
+# Sample storage and pack reading, shared with the Sampler.
+oscairn-sample-playback = { git = "https://github.com/oscairn/sampler", rev = "548cc41d525bbe0143b8d63dc7aa4f93712b9f11", default-features = false }
+oscairn-sample-io = { git = "https://github.com/oscairn/sampler", rev = "548cc41d525bbe0143b8d63dc7aa4f93712b9f11" }
+serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+lto = true
+codegen-units = 1

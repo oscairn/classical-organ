@@ -1,0 +1,24 @@
+[package]
+name = "oscairn-classical-organ"
+description = "Oscairn Classical Organ: the CLAP plugin around the pipe organ engine"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+oscairn-classical-organ-core = { path = "../classical-organ-core" }
+oscairn-plugin.workspace = true
+oscairn-sample-io.workspace = true
+oscairn-sample-playback.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+oscairn-layout.workspace = true
+
+[lints]
+workspace = true

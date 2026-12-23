@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # An oscairn-mini that is online, busy or not (a job waits its turn there); without one, or for a fork, GitHub's runner.
+  choose-macos-runner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ secrets.ORG_RUNNERS_READ_TOKEN }}
+          # not the fork flag: that is empty once the fork is deleted
+          IS_OURS: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          if [ "$IS_OURS" = "true" ] && [ -n "$GH_TOKEN" ]; then
+            online=$(curl -sf --max-time 10 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              https://api.github.com/orgs/oscairn/actions/runners \
+              | jq '[.runners[] | select(.status == "online" and (.labels | map(.name) | index("oscairn-mini")))] | length' 2>/dev/null || echo 0)
+            if [ "${online:-0}" -gt 0 ]; then
+              echo 'runner=["self-hosted","macOS","ARM64","oscairn-mini"]' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo 'runner=["macos-15"]' >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: [choose-macos-runner]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-15, lib: liboscairn_classical_organ.dylib }
+          - { name: macos-x86_64, os: macos-15, lib: liboscairn_classical_organ.dylib, target: x86_64-apple-darwin }
+          - { name: linux-x86_64, os: ubuntu-24.04, lib: liboscairn_classical_organ.so }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, lib: liboscairn_classical_organ.so }
+          - { name: windows-x86_64, os: windows-2025, lib: oscairn_classical_organ.dll }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os == 'macos-15' && fromJSON(needs.choose-macos-runner.outputs.runner) || matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (pinned by rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          if [ -n "${{ matrix.target }}" ]; then rustup target add ${{ matrix.target }}; fi
+      - uses: actions/cache@v4
+        if: vars.OSCAIRN_CI_CACHE != 'off'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ matrix.name }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '**/Cargo.toml') }}
+      # The x86_64 build is only built: its tests would run through Rosetta.
+      - name: Test
+        if: matrix.target == ''
+        run: cargo test --locked --release --workspace
+      - name: Test with overflow and debug assertions
+        if: matrix.name == 'linux-x86_64'
+        run: cargo test --locked --workspace
+      - name: Build
+        run: |
+          set -euo pipefail
+          target=${{ matrix.target }}
+          cargo build --locked --release -p oscairn-classical-organ ${target:+--target $target}
+          mkdir -p dist
+          cp "target/${target:+$target/}release/${{ matrix.lib }}" "dist/oscairn-classical-organ-${{ matrix.name }}.clap"
+      - name: The init library, from this build
+        if: matrix.name == 'linux-x86_64'
+        run: python3 tools/release/init_library.py dist/oscairn-classical-organ-linux-x86_64.clap dist/oscairn-classical-organ-init.olib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clap-${{ matrix.name }}
+          path: dist/*
+
+  lint:
+    name: fmt and clippy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  no-std:
+    # The engine builds without the standard library, for an instrument with no operating system.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-unknown-none
+      - run: cargo build --locked --release -p oscairn-classical-organ-core --target aarch64-unknown-none
