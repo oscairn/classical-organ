@@ -1,0 +1,16 @@
+{
+  "format": "oscairn.type",
+  "version": 1,
+  "id": "org.oscairn.classical-organ.model",
+  "name": "Organ Model",
+  "plural": "Organ Models",
+  "recognize": {
+    "folder": ".oorgan-model",
+    "document": "model.json",
+    "format": "org.oscairn.classical-organ.model"
+  },
+  "storage": "managed",
+  "folder": "Items/org.oscairn.classical-organ.model",
+  "identity": "id",
+  "fields": []
+}

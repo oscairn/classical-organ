@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Sampled pipes: an attack chosen by how long the pipe was silent, any number of loops, and a release chosen by how
+//! long the key was held.
+//!
+//! A pipe with several loops plays on to the end of one of them, jumps to that loop's start, and draws the next one, so
+//! every jump is one its maker cut and a long chord does not repeat audibly. A loop is drawn from the ones that end past
+//! where the pipe is: loops that overlap keep them all in play, one that starts past the others' ends keeps the pipe.
+//!
+//! shortcut: samples are in memory whole ([`SampleView`]). The Sampler's `Reader` streams but knows one loop a region and
+//! cannot be moved to a frame; ranks stream once it does.
+use alloc::{format, string::String, vec::Vec};
+
+use oscairn_sample_playback::view::GUARD_PRE;
+use oscairn_sample_playback::SampleView;
+
+use crate::document::SampledPipe;
+use crate::pipe::cubic;
+use crate::{gain, ratio, Random};
+
+/// The longest step the zero frames after a sample allow, in source frames an output frame.
+const MAX_STEP: f32 = 32.0;
+
+#[derive(Clone, Debug)]
+pub struct Attack {
+    pub sample: u32,
+    pub loops: Vec<(u32, u32)>,
+    pub max_silence: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Release {
+    pub sample: u32,
+    pub start: u32,
+    pub max_hold: u64,
+}
+
+/// One pipe, its times in the engine's samples.
+#[derive(Clone, Debug)]
+pub struct Pipe {
+    pub tune: f32,
+    pub level: f32,
+    pub attacks: Vec<Attack>,
+    pub releases: Vec<Release>,
+}
+
+/// The first of a list whose limit is at least `time`, else the last.
+fn choose<T>(list: &[T], time: u64, limit: impl Fn(&T) -> u64) -> Option<&T> {
+    list.iter().find(|x| limit(x) >= time).or(list.last())
+}
+
+impl Pipe {
+    /// `names`: [`crate::Organ::samples`], and `views` their audio.
+    pub fn new(p: &SampledPipe, names: &[&str], views: &[SampleView], rate: f32) -> Result<Self, String> {
+        let find = |id: &str| -> Result<(u32, &SampleView), String> {
+            let i = names.iter().position(|n| *n == id).filter(|&i| i < views.len());
+            let i = i.ok_or_else(|| format!("sample {id} is not loaded"))?;
+            if views[i].head() != views[i].frames() {
+                return Err(format!("sample {id} is not in memory whole"));
+            }
+            Ok((i as u32, &views[i]))
+        };
+        let time = |ms: Option<f32>| ms.map_or(u64::MAX, |ms| (ms * 0.001 * rate) as u64);
+        let mut attacks = Vec::with_capacity(p.attacks.len());
+        for a in &p.attacks {
+            let (sample, view) = find(&a.sample)?;
+            if let Some(l) = a.loops.iter().find(|l| l.1 > view.frames()) {
+                return Err(format!("a loop to frame {} of sample {}, which has {}", l.1, a.sample, view.frames()));
+            }
+            attacks.push(Attack { sample, loops: a.loops.clone(), max_silence: time(a.max_silence_ms) });
+        }
+        let mut releases = Vec::with_capacity(p.releases.len());
+        for r in &p.releases {
+            let (sample, view) = find(&r.sample)?;
+            if r.start >= view.frames() {
+                return Err(format!(
+                    "a release from frame {} of sample {}, which has {}",
+                    r.start,
+                    r.sample,
+                    view.frames()
+                ));
+            }
+            releases.push(Release { sample, start: r.start, max_hold: time(r.max_hold_ms) });
+        }
+        Ok(Self { tune: ratio(p.tune), level: gain(p.level), attacks, releases })
+    }
+
+    /// The attack for a pipe silent for `silence` samples.
+    pub fn attack(&self, silence: u64) -> Option<&Attack> {
+        choose(&self.attacks, silence, |a| a.max_silence)
+    }
+    /// The release for a key held for `hold` samples.
+    pub fn release(&self, hold: u64) -> Option<&Release> {
+        choose(&self.releases, hold, |r| r.max_hold)
+    }
+}
+
+/// A place in a sample.
+#[derive(Clone, Copy, Debug)]
+pub struct Play {
+    sample: u32,
+    frame: u32,
+    fraction: f32,
+    /// The loop it plays round, `start == end` for none.
+    looped: (u32, u32),
+}
+
+impl Play {
+    pub(crate) fn attack(a: &Attack, random: &mut Random) -> Self {
+        Self { sample: a.sample, frame: 0, fraction: 0.0, looped: draw(&a.loops, 0, random) }
+    }
+    pub fn release(r: &Release) -> Self {
+        Self { sample: r.sample, frame: r.start, fraction: 0.0, looped: (0, 0) }
+    }
+
+    /// Past a one-shot's last frame.
+    pub fn ended(&self, views: &[SampleView]) -> bool {
+        self.looped.0 == self.looped.1 && self.frame >= views[self.sample as usize].frames()
+    }
+
+    /// Adds `gain(i)` times the sample to `out`, left and right, moving on by `ratio` times its own rate for each frame.
+    /// `loops` is its attack's.
+    pub(crate) fn add(
+        &mut self,
+        views: &[SampleView],
+        loops: &[(u32, u32)],
+        random: &mut Random,
+        ratio: f32,
+        out: &mut [[f32; 2]],
+        mut gain: impl FnMut(usize) -> f32,
+    ) {
+        let view = &views[self.sample as usize];
+        let Some(data) = view.buffers().next() else { return };
+        let c = usize::from(view.channels());
+        let step = (ratio * view.rate()).min(MAX_STEP);
+        let (looped, frames) = (self.looped.0 != self.looped.1, view.frames());
+        for (i, out) in out.iter_mut().enumerate() {
+            if !looped && self.frame >= frames {
+                return;
+            }
+            let (start, end) = self.looped;
+            // frame `self.frame + k - 1`, round the loop
+            let at = |k: u32, ch: usize| {
+                let mut x = self.frame + k;
+                if looped && x > end {
+                    x = start + 1 + (x - end - 1) % (end - start);
+                }
+                f32::from(data[(GUARD_PRE as usize - 1 + x as usize) * c + ch]) * (1.0 / 32768.0)
+            };
+            let g = gain(i);
+            let left = g * cubic([at(0, 0), at(1, 0), at(2, 0), at(3, 0)], self.fraction);
+            out[0] += left;
+            out[1] += if c == 2 { g * cubic([at(0, 1), at(1, 1), at(2, 1), at(3, 1)], self.fraction) } else { left };
+            self.fraction += step;
+            let whole = self.fraction as u32;
+            self.fraction -= whole as f32;
+            self.frame += whole;
+            if looped && self.frame >= end {
+                self.frame = start + (self.frame - end) % (end - start);
+                self.looped = draw(loops, self.frame, random);
+            }
+        }
+    }
+}
+
+/// One of the loops that end after `frame`, at random; none: no loop.
+fn draw(loops: &[(u32, u32)], frame: u32, random: &mut Random) -> (u32, u32) {
+    let ahead = || loops.iter().filter(|l| l.1 > frame);
+    match ahead().count() {
+        0 => (0, 0),
+        1 => ahead().next().copied().unwrap_or_default(),
+        n => ahead().nth(random.bits() as usize % n).copied().unwrap_or_default(),
+    }
+}

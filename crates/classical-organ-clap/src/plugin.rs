@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The plugin as the SDK runs it: notes and parameters to the engine, its sound to the host, and the saved state.
+use std::cell::Cell;
+use std::sync::Arc;
+
+use classical_organ_core::document::FORMAT;
+use classical_organ_core::{Engine, Organ};
+use oscairn_plugin::clap_sys::ext::log::{CLAP_LOG_ERROR, CLAP_LOG_WARNING};
+use oscairn_plugin::clap_sys::plugin_features;
+use oscairn_plugin::{Asset, AudioPort, Block, Descriptor, Event, Host, Memory, Note, NotePort, Param, Params};
+use oscairn_plugin::{Plugin, Status};
+use serde_json::{json, Value};
+
+use crate::model::{resolve, Item, Model, Resolved};
+use crate::notes::Notes;
+use crate::params::{self, Slot, TABLE};
+use crate::shared::Shared;
+
+thread_local! {
+    /// What the plugin just made shares: the SDK makes the plugin, and the shell around it takes this at once.
+    pub static MADE: Cell<Option<Arc<Shared>>> = const { Cell::new(None) };
+}
+
+/// A choked note's end, ms: the engine's cut is silent before it.
+const CHOKE_MS: f64 = 8.0;
+
+pub struct ClassicalOrgan {
+    shared: Arc<Shared>,
+    /// None until the first block.
+    engine: Option<Box<Engine>>,
+    /// The last model's, while its pipes die away.
+    outgoing: Option<Box<Engine>>,
+    notes: Notes,
+}
+
+impl ClassicalOrgan {
+    /// Audio thread: takes up the engine the main thread prepared, once the one before the last is out of the way.
+    fn adopt(&mut self, params: &Params) {
+        if self.shared.pending.is_empty() || self.outgoing.is_some() || !self.shared.retired.is_empty() {
+            return;
+        }
+        let Some(mut engine) = self.shared.pending.take() else { return };
+        params::apply_all(&mut engine.controls, params);
+        engine.silence(); // shoes and volume start where they are, not on their way there
+        engine.held = self.notes.held();
+        if let Some(mut old) = self.engine.replace(engine) {
+            (old.held, old.cut) = ([0; 16], true);
+            old.follow();
+            self.outgoing = Some(old);
+        }
+    }
+
+    /// The keys changed. With `cut` the pipes that end do so in a few milliseconds.
+    fn follow(&mut self, cut: bool) {
+        if let Some(engine) = &mut self.engine {
+            engine.held = self.notes.held();
+            engine.cut = cut;
+            engine.follow();
+        }
+    }
+
+    fn end(&mut self, asked: &Note, cut: bool, block: &Block) {
+        let tail = self.engine.as_ref().map_or(0, |e| e.tail());
+        self.notes.off(asked, if cut { (CHOKE_MS * 0.001 * block.rate()) as u32 } else { tail });
+        self.follow(cut);
+    }
+}
+
+/// The ids of the stops, couplers and tremulants `on` says are drawn.
+fn names(organ: &Organ, on: impl Fn(u32) -> bool) -> Vec<&str> {
+    let stops = organ.stops.iter().map(|s| (params::STOP + u32::from(s.slot), &s.id));
+    let couplers = organ.couplers.iter().map(|c| (params::COUPLER + u32::from(c.slot), &c.id));
+    let tremulants = organ.tremulants.iter().map(|t| (params::TREMULANT + u32::from(t.slot), &t.id));
+    let all = stops.chain(couplers).chain(tremulants);
+    all.filter(|(id, _)| on(*id)).map(|(_, name)| name.as_str()).collect()
+}
+
+/// The state beyond the parameters: the model by name, and what is drawn by the model's own ids.
+fn body(model: &Model, params: &Params) -> Value {
+    let item = model.item.as_ref().map(|i| json!({ "type": FORMAT, "id": i.id, "sha256": i.sha256 }));
+    json!({ "model": item, "drawn": names(&model.organ, |id| params.get(id) >= 0.5) })
+}
+
+/// The saved model and the names drawn on it.
+fn read_body(body: &[u8]) -> Option<(Option<Item>, Vec<String>)> {
+    let body: Value = serde_json::from_slice(body).ok()?;
+    let text = |v: &Value| v.as_str().map(str::to_owned);
+    let item = match body.get("model")? {
+        Value::Null => None,
+        m if m.get("type")? == FORMAT => Some(Item { id: text(m.get("id")?)?, sha256: text(m.get("sha256")?)? }),
+        _ => return None,
+    };
+    Some((item, body.get("drawn")?.as_array()?.iter().filter_map(text).collect()))
+}
+
+impl Plugin for ClassicalOrgan {
+    const DESCRIPTOR: Descriptor = Descriptor {
+        id: c"org.oscairn.classical-organ",
+        name: c"Oscairn Classical Organ",
+        vendor: c"Oscairn",
+        version: c"0.1.0",
+        description: c"A pipe organ: modeled and sampled ranks, couplers, wind, swell, tremulants and crescendo",
+        url: c"https://github.com/oscairn/classical-organ",
+        features: &[plugin_features::CLAP_PLUGIN_FEATURE_INSTRUMENT, plugin_features::CLAP_PLUGIN_FEATURE_STEREO],
+    };
+    const PARAMS: &'static [Param] = &TABLE;
+    const AUDIO_OUTPUTS: &'static [AudioPort] = &[AudioPort::STEREO];
+    const NOTE_INPUTS: &'static [NotePort] = &[NotePort::CLAP_AND_MIDI];
+    const DECLARES_MEMORY: bool = true;
+    const LISTS_ASSETS: bool = true;
+
+    fn new(_host: Host) -> Self {
+        let shared = Arc::new(Shared::new());
+        MADE.set(Some(shared.clone()));
+        Self { shared, engine: None, outgoing: None, notes: Notes::new() }
+    }
+
+    fn accepts_rate(rate: f64) -> bool {
+        (8000.0..=768_000.0).contains(&rate)
+    }
+
+    fn activate(&mut self, rate: f64, _max_frames: u32) {
+        self.deactivate();
+        let mut main = self.shared.main();
+        main.rate = Some(rate as f32);
+        match main.model.engine(rate as f32) {
+            Ok(engine) => drop(self.shared.pending.put(Some(Box::new(engine)))),
+            // checked when it was chosen, at this rate or another: silence, and a line that says why
+            Err(e) => {
+                if let Some(host) = self.shared.host.get() {
+                    host.log(CLAP_LOG_ERROR, &format!("the model cannot play at {rate} Hz: {e}"));
+                }
+            }
+        }
+    }
+
+    fn deactivate(&mut self) {
+        self.shared.main().rate = None;
+        (self.engine, self.outgoing) = (None, None);
+        self.shared.pending.take();
+        self.shared.retired.take();
+        self.notes.clear();
+    }
+
+    fn reset(&mut self) {
+        self.notes.clear();
+        for engine in [&mut self.engine, &mut self.outgoing].into_iter().flatten() {
+            engine.silence();
+        }
+    }
+
+    fn event(&mut self, event: &Event, block: &mut Block) {
+        match *event {
+            Event::NoteOn { note, .. } => {
+                if let Some(out) = self.notes.on(note) {
+                    block.note_end(out, 0);
+                }
+                self.follow(false);
+            }
+            Event::NoteOff { note, .. } => self.end(&note, false, block),
+            Event::Choke(note) => self.end(&note, true, block),
+            Event::Param { id, value, note } if note == Note::ANY => {
+                if let Some(engine) = &mut self.engine {
+                    params::apply(&mut engine.controls, id, value);
+                }
+            }
+            // all sound off, all notes off
+            Event::Midi { port, data: [status, controller @ (120 | 123), _] } if status & 0xf0 == 0xb0 => {
+                let note = Note { port: port as i16, channel: i16::from(status & 0x0f), ..Note::ANY };
+                self.end(&note, controller == 120, block);
+            }
+            _ => {}
+        }
+    }
+
+    fn render(&mut self, block: &mut Block) {
+        self.adopt(block.params());
+        let frames = block.frames() as u32;
+        let mut silent = true;
+        if let Some([left, right]) = block.outputs::<2>(0) {
+            for engine in [&mut self.engine, &mut self.outgoing].into_iter().flatten() {
+                engine.render(left, right);
+                silent &= engine.active() == 0;
+            }
+        }
+        self.notes.pass(frames, silent, |note, at| block.note_end(note, at));
+        if self.outgoing.as_ref().is_some_and(|old| old.active() == 0) {
+            // the place is empty: `adopt` waits for that before there is an outgoing engine
+            self.shared.retired.put(self.outgoing.take());
+            if let Some(host) = self.shared.host.get() {
+                host.request_callback();
+            }
+        }
+    }
+
+    fn status(&self, _input_silent: bool) -> Status {
+        let sounds = self.engine.as_ref().is_some_and(|e| e.active() > 0) || self.outgoing.is_some();
+        if sounds || !self.notes.is_empty() || !self.shared.pending.is_empty() {
+            Status::Continue
+        } else {
+            Status::Sleep
+        }
+    }
+
+    fn tail(&self) -> u32 {
+        self.engine.as_ref().map_or(0, |e| e.tail())
+    }
+
+    fn on_main_thread(&mut self) {
+        self.shared.retired.take();
+    }
+
+    fn save_state(&self, params: &Params, out: &mut Vec<u8>) -> bool {
+        // the SDK's own format: the body needs the parameters, which `save` does not get
+        let body = body(&self.shared.main().model, params).to_string();
+        let values = TABLE.iter().enumerate().map(|(i, p)| (p.id, params.at(i)));
+        *out = oscairn_plugin::write_state(Self::STATE_VERSION, values, body.as_bytes());
+        true
+    }
+
+    fn load(&mut self, _version: u32, body: &[u8], params: &Params) -> Result<(), String> {
+        let (saved, drawn) = read_body(body).ok_or("the state's model is malformed")?;
+        let host = self.shared.host.get().ok_or("a state before the plugin's init")?;
+        let ready = |model: Model| self.shared.prepare(&model).map(|engine| (model, engine));
+        let mut changed = false;
+        let mut loaded = None;
+        if let Some(item) = &saved {
+            let models = host.models();
+            let found = match resolve(&models, item) {
+                Resolved::Same(m) => Ok(m),
+                Resolved::Changed(m) => {
+                    changed = true;
+                    let why = "has changed since this was saved; the installed one plays";
+                    host.log(CLAP_LOG_WARNING, &format!("the organ model {} {why}", item.id));
+                    Ok(m)
+                }
+                Resolved::Missing => Err("it is not installed".to_owned()),
+            };
+            loaded = match found.and_then(|m| Model::load(m, host)).and_then(ready) {
+                Ok(both) => Some(both),
+                Err(e) => {
+                    let why = format!("the organ model {} cannot play, Oscairn plays instead: {e}", item.id);
+                    host.log(CLAP_LOG_ERROR, &why);
+                    Some(ready(Model::missing(item.clone()))?)
+                }
+            };
+        }
+        let (model, engine) = match loaded {
+            Some(both) => both,
+            None => ready(Model::built_in())?,
+        };
+        if changed && !model.missing {
+            // its slots may have moved: what was drawn is drawn by name
+            for p in TABLE.iter().filter(|p| !matches!(params::slot(p.id), None | Some(Slot::Shoe(_)))) {
+                let on = names(&model.organ, |id| id == p.id).iter().any(|n| drawn.iter().any(|d| d == n));
+                params.set(p.id, f64::from(on));
+            }
+        }
+        self.shared.publish(model, engine);
+        Ok(())
+    }
+
+    fn param_default(&self, id: u32) -> Option<f64> {
+        params::drawn(&self.shared.main().model.organ.initial, id).map(f64::from)
+    }
+
+    fn memory(&self, _rate: f64, _max_frames: u32) -> Option<Memory> {
+        let (waves, samples) = self.shared.main().model.bytes();
+        Some(Memory { shared_bytes: waves, context_bytes: 0, asset_bytes: samples })
+    }
+
+    fn assets(&self, out: &mut Vec<Asset>) {
+        let main = self.shared.main();
+        // the built-in organ plays without them, so the host may load the state with any of them missing
+        let mut add = |path: String, sha256: &str| {
+            out.push(Asset { library: String::new(), path, sha256: sha256.to_owned(), optional: true });
+        };
+        if let Some(item) = &main.model.item {
+            add(format!("{FORMAT}:{}", item.id), &item.sha256);
+        }
+        for id in main.model.organ.samples() {
+            add(format!("sample:{id}"), id);
+        }
+    }
+}

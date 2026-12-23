@@ -1,0 +1,501 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Registration and couplers, the modeled pipes, wind, tremulants, enclosures and the crescendo.
+mod common;
+use std::sync::Arc;
+
+use classical_organ_core::document::{Source, BUILT_IN, BUILT_IN_ID};
+use classical_organ_core::{Controls, Engine, Organ, Registration, StopSet, STOPS};
+use common::*;
+
+fn rank(e: &Engine, id: &str) -> usize {
+    e.organ().ranks.iter().position(|r| r.id == id).unwrap()
+}
+fn keys(keys: &[u8]) -> u128 {
+    keys.iter().map(|k| 1 << k).sum()
+}
+/// The pipes asked for once the keys and stops have been followed.
+fn sounding(e: &mut Engine, id: &str) -> u128 {
+    render(e, 1);
+    e.sounding(rank(e, id))
+}
+
+/// An organ of 512 stops, one rank of one harmonic behind them all, each stop a different shift or division.
+fn big_organ() -> Organ {
+    let pipe = r#"{"kind":"flue","harmonics":[[0,[0]]],"speaking":{"ms":[[0,10]],"tilt":0},"release":[[0,20]]}"#;
+    let ranks = (0..STOPS).map(|i| {
+        format!(r#"{{"id":"r{i}","source":"modeled","footage":8,"low":60,"high":61,"chest":"c","pipe":{pipe}}}"#)
+    });
+    let stops = (0..STOPS).map(|i| {
+        format!(r#"{{"slot":{i},"id":"s{i}","name":"Stop {i}","division":"d{}","ranks":[{{"rank":"r{i}"}}]}}"#, i % 8)
+    });
+    let divisions = (0..8).map(|i| format!(r#"{{"id":"d{i}","name":"Division {i}","channel":{}}}"#, i + 1));
+    let join = |x: Vec<String>| x.join(",");
+    let text = format!(
+        r#"{{"format":"org.oscairn.classical-organ.model","version":1,"info":{{"id":"big","name":"Big"}},
+        "chests":[{{"id":"c","capacity":300,"supply":2000}}],"divisions":[{}],"ranks":[{}],"stops":[{}]}}"#,
+        join(divisions.collect()),
+        join(ranks.collect()),
+        join(stops.collect())
+    );
+    Organ::read(&text).unwrap()
+}
+
+#[test]
+fn a_stop_set_holds_every_slot() {
+    let mut set = StopSet::default();
+    assert!(set.is_empty());
+    for slot in 0..STOPS {
+        set.set(slot, true);
+        assert!(set.has(slot) && !set.has(slot + 1));
+        assert_eq!(set.len(), slot + 1);
+    }
+    set.set(STOPS, true); // past the last: ignored
+    assert_eq!((set.len(), set.has(STOPS)), (STOPS, false));
+    set.set(511, false);
+    assert_eq!((set.len(), set.has(511), set.has(510)), (STOPS - 1, false, true));
+}
+
+#[test]
+fn each_of_512_stops_draws_its_own_rank_on_its_own_division() {
+    let mut e = Engine::new(Arc::new(big_organ()), vec![], RATE).unwrap();
+    for channel in 0..8 {
+        press(&mut e, channel, &[60]);
+    }
+    for slot in [0, 1, 63, 64, 127, 255, 256, 448, 511] {
+        e.controls.drawn = Registration::default();
+        e.controls.drawn.stops.set(slot, true);
+        render(&mut e, 1);
+        for r in 0..STOPS {
+            assert_eq!(e.sounding(r), if r == slot { keys(&[60]) } else { 0 }, "slot {slot} rank {r}");
+        }
+    }
+    // the stop's division alone plays it
+    lift(&mut e, 511 % 8, &[60]);
+    render(&mut e, 1);
+    assert_eq!(e.sounding(511), 0);
+    // everything at once: more pipes than voices, and still nothing sticks
+    (0..STOPS).for_each(|s| e.controls.drawn.stops.set(s, true));
+    press(&mut e, 7, &[60, 61]);
+    render(&mut e, 4800);
+    assert_eq!(e.active(), classical_organ_core::engine::VOICES);
+    e.held = [0; 16];
+    render(&mut e, 48000);
+    assert_eq!(e.active(), 0);
+}
+
+#[test]
+fn couplers_route_the_keys_held_and_only_those() {
+    let mut e = built_in();
+    draw(&mut e, &["gt-principal-8", "sw-viola-8", "sw-gt-8"]);
+    press(&mut e, GREAT, &[60, 64]);
+    assert_eq!(sounding(&mut e, "gt-principal-8"), keys(&[60, 64]));
+    assert_eq!(sounding(&mut e, "sw-viola-8"), keys(&[60, 64]));
+    // the other way there is no coupler
+    e.held = [0; 16];
+    press(&mut e, SWELL, &[67]);
+    assert_eq!(sounding(&mut e, "gt-principal-8"), 0);
+    assert_eq!(sounding(&mut e, "sw-viola-8"), keys(&[67]));
+    // octaves, joined with the unison, and gone past the rank's end
+    draw(&mut e, &["sw-viola-8", "sw-sw-4", "sw-sw-16"]);
+    assert_eq!(sounding(&mut e, "sw-viola-8"), keys(&[55, 67, 79]));
+    e.held[SWELL] = keys(&[90]);
+    assert_eq!(sounding(&mut e, "sw-viola-8"), keys(&[78, 90]));
+    // unison off silences the keys' own pipes and leaves the couplers
+    draw(&mut e, &["sw-viola-8", "sw-sw-4", "sw-unison-off"]);
+    e.held[SWELL] = keys(&[60]);
+    assert_eq!(sounding(&mut e, "sw-viola-8"), keys(&[72]));
+    // a coupler does not carry what another coupler brought: Pedal to Great to Swell stays on the Great
+    draw(&mut e, &["gt-principal-8", "sw-viola-8", "gt-pd-8", "sw-gt-8"]);
+    e.held = [0; 16];
+    press(&mut e, PEDAL, &[40]);
+    assert_eq!(sounding(&mut e, "gt-principal-8"), keys(&[40]));
+    assert_eq!(sounding(&mut e, "sw-viola-8"), 0);
+    // a channel no division has plays the first one
+    e.held = [0; 16];
+    press(&mut e, 9, &[50]);
+    assert_eq!(sounding(&mut e, "gt-principal-8"), keys(&[50]));
+}
+
+#[test]
+fn a_pipe_two_ask_for_sounds_once_and_until_the_last_lets_go() {
+    let mut e = built_in();
+    draw(&mut e, &["sw-viola-8", "sw-gt-8"]);
+    press(&mut e, GREAT, &[60]);
+    press(&mut e, SWELL, &[60]);
+    render(&mut e, 480);
+    assert_eq!(e.active(), 1);
+    lift(&mut e, SWELL, &[60]);
+    render(&mut e, 48000);
+    assert_eq!(e.active(), 1, "the coupler still asks for it");
+    lift(&mut e, GREAT, &[60]);
+    render(&mut e, 48000);
+    assert_eq!(e.active(), 0);
+}
+
+#[test]
+fn nothing_sticks_whatever_changes_under_the_keys() {
+    let mut e = built_in();
+    let mut x = 7u32;
+    let mut next = |n: u32| {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (x >> 16) % n
+    };
+    for _ in 0..4000 {
+        match next(6) {
+            0 | 1 => press(&mut e, next(3) as usize, &[next(128) as u8]),
+            2 => lift(&mut e, next(3) as usize, &[next(128) as u8]),
+            3 => e.controls.drawn.stops.set(next(22) as usize, next(2) == 0),
+            4 => e.controls.drawn.set_coupler(next(8) as usize, next(2) == 0),
+            _ => e.controls.crescendo = next(16) as f32 / 15.0,
+        }
+        render(&mut e, next(200) as usize);
+    }
+    e.held = [0; 16];
+    render(&mut e, 2 * 48000);
+    assert_eq!(e.active(), 0);
+    let (l, r) = render(&mut e, 480);
+    assert_eq!((peak(&l), peak(&r)), (0.0, 0.0));
+}
+
+/// Every stop, alone: it sounds at its pitch, starts from silence, holds steady and ends.
+#[test]
+fn every_modeled_stop_sounds_in_tune_and_ends() {
+    let mut e = built_in();
+    let organ = e.organ().clone();
+    for stop in &organ.stops {
+        e.silence();
+        draw(&mut e, &[&stop.id]);
+        let r = &organ.ranks[usize::from(stop.ranks[0].0)];
+        press(&mut e, stop.division.into(), &[60]);
+        let (l, _) = render(&mut e, 48000);
+        assert!(peak(&l[..8]) < 0.01, "{}: starts at {}", stop.id, peak(&l[..8]));
+        let steady = &l[24000..];
+        let loud = db(rms(steady));
+        assert!((-50.0..-15.0).contains(&loud), "{}: {loud} dB", stop.id);
+        let (a, b) = (rms(&l[24000..36000]), rms(&l[36000..]));
+        assert!((db(a) - db(b)).abs() < 1.5, "{}: {} then {} dB", stop.id, db(a), db(b));
+        let want = 261.6256 * 8.0 / f64::from(r.footage);
+        let hz = pitch(steady, want, 40.0, RATE);
+        let detune = if stop.id == "sw-celeste-8" { 9.0 } else { 0.0 };
+        let cents = 1200.0 * (hz / want).log2() - detune;
+        assert!(cents.abs() < 5.0, "{}: {cents} cents off", stop.id);
+        lift(&mut e, stop.division.into(), &[60]);
+        let tail = e.tail() as usize;
+        render(&mut e, tail);
+        assert_eq!(e.active(), 0, "{} rings past its tail", stop.id);
+    }
+}
+
+/// The families differ as pipes do, by their harmonics.
+#[test]
+fn flute_principal_string_and_reed_have_their_own_spectra() {
+    let mut e = built_in();
+    // harmonics' levels below the first, dB
+    let mut spectrum = |id: &str, channel: usize| {
+        e.silence();
+        draw(&mut e, &[id]);
+        press(&mut e, channel, &[48]);
+        let (l, _) = render(&mut e, 72000);
+        let h = |n: f64| db(level(&l[48000..], 130.8128 * n, RATE));
+        (2..=12).map(|n| h(f64::from(n)) - h(1.0)).collect::<Vec<_>>()
+    };
+    let (flute, open) = (spectrum("sw-stopped-flute-8", SWELL), spectrum("gt-flute-8", GREAT));
+    let (principal, string) = (spectrum("gt-principal-8", GREAT), spectrum("gt-gamba-8", GREAT));
+    let reed = spectrum("gt-trumpet-8", GREAT);
+    // a stopped pipe has odd harmonics: its third far over its second and fourth
+    assert!(flute[1] > flute[0] + 10.0 && flute[1] > flute[2] + 10.0, "{flute:?}");
+    // brighter from open flute to principal to string to reed, by the fifth to tenth harmonics
+    let upper = |s: &[f32]| s[3..9].iter().sum::<f32>() / 6.0;
+    let order = [upper(&open), upper(&principal), upper(&string), upper(&reed)];
+    assert!(order.windows(2).all(|w| w[1] > w[0] + 4.0), "{order:?}");
+}
+
+#[test]
+fn a_flue_pipe_chiffs_before_it_speaks_and_a_reed_does_not() {
+    let mut e = built_in();
+    // energy between the harmonics in the first 40 ms: noise
+    let mut noise = |id: &str, channel: usize, chiff: f32| {
+        e.silence();
+        e.controls.chiff = chiff;
+        draw(&mut e, &[id]);
+        press(&mut e, channel, &[60]);
+        let (l, _) = render(&mut e, 48000);
+        let early: f32 = [2.5, 3.5].iter().map(|h| level(&l[..1920], 261.6256 * h, RATE)).sum();
+        let late: f32 = [2.5, 3.5].iter().map(|h| level(&l[40000..41920], 261.6256 * h, RATE)).sum();
+        (early, late)
+    };
+    let with = noise("sw-stopped-flute-8", SWELL, 1.0);
+    let without = noise("sw-stopped-flute-8", SWELL, 0.0);
+    assert!(with.0 > 3.0 * with.1, "{with:?}");
+    assert!(with.0 > 2.0 * without.0, "{with:?} {without:?}");
+    assert_eq!(noise("gt-trumpet-8", GREAT, 1.0), noise("gt-trumpet-8", GREAT, 0.0));
+}
+
+#[test]
+fn no_pipe_sounds_above_half_the_sample_rate() {
+    // at 22,050 Hz the top octaves lose harmonics rather than fold them back
+    let rate = 22050.0;
+    let mut e = Engine::new(Arc::new(Organ::built_in()), vec![], rate).unwrap();
+    draw(&mut e, &["gt-trumpet-8"]);
+    e.controls.instability = 0.0;
+    press(&mut e, GREAT, &[90]);
+    let (l, _) = render(&mut e, 44100);
+    let l = &l[22050..];
+    let hz = pitch(l, 1479.98, 40.0, rate);
+    let loudest = level(l, hz, rate);
+    // where the 8th to 12th harmonics would fold to
+    for h in 8..=12 {
+        let folded = f64::from(rate) - hz * f64::from(h);
+        assert!(db(level(l, folded, rate) / loudest) < -60.0, "harmonic {h} at {folded} Hz");
+    }
+}
+
+#[test]
+fn the_wind_sags_under_a_full_organ_and_recovers() {
+    // no harmonic of these is near the pipe measured
+    const LOAD: [u8; 10] = [37, 39, 40, 42, 45, 46, 47, 49, 50, 51];
+    // every pipe of a key at one pitch, or the unison stops beat against the one measured
+    let mut organ = Organ::built_in();
+    for rank in &mut organ.ranks {
+        if let Source::Modeled(v) = &mut rank.source {
+            (v.variation, v.detune, v.drift) = (0.0, 0.0, 0.0);
+        }
+    }
+    let mut e = Engine::new(Arc::new(organ), vec![], RATE).unwrap();
+    e.controls.instability = 0.0;
+    let mut sag = |flexibility: f32| {
+        e.silence();
+        e.controls.flexibility = flexibility;
+        draw(&mut e, &["gt-principal-8"]);
+        press(&mut e, GREAT, &[72]);
+        let one = pitch(&render(&mut e, 72000).0[48000..], 523.2511, 20.0, RATE);
+        draw(&mut e, &["gt-principal-8", "gt-flute-8", "gt-gamba-8", "gt-trumpet-8"]);
+        press(&mut e, GREAT, &LOAD);
+        let full = pitch(&render(&mut e, 72000).0[48000..], 523.2511, 20.0, RATE);
+        lift(&mut e, GREAT, &LOAD);
+        draw(&mut e, &["gt-principal-8"]);
+        let after = pitch(&render(&mut e, 144_000).0[120_000..], 523.2511, 20.0, RATE);
+        (1200.0 * (full / one).log2(), 1200.0 * (after / one).log2())
+    };
+    let (under, after) = sag(1.0);
+    assert!((-8.0..-0.5).contains(&under), "{under} cents under load");
+    assert!(after.abs() < 0.3, "{after} cents after it");
+    let (rigid, _) = sag(0.0);
+    assert!(rigid.abs() < 0.3, "{rigid} cents on a rigid supply");
+}
+
+/// The level of each 10 ms.
+fn levels(x: &[f32]) -> Vec<f32> {
+    x.chunks(480).map(|c| db(rms(c))).collect()
+}
+
+#[test]
+fn a_tremulant_shakes_its_own_chest_alone() {
+    let mut e = built_in();
+    let mut swing = |id: &str, channel: usize, tremulant: &[&str]| {
+        e.silence();
+        draw(&mut e, &[&[id], tremulant].concat());
+        press(&mut e, channel, &[72]);
+        let (l, _) = render(&mut e, 144_000);
+        let l = levels(&l[96000..]);
+        l.iter().fold(f32::MIN, |m, x| m.max(*x)) - l.iter().fold(f32::MAX, |m, x| m.min(*x))
+    };
+    let still = swing("sw-flute-4", SWELL, &[]);
+    let shaken = swing("sw-flute-4", SWELL, &["sw-tremulant"]);
+    assert!(shaken > 2.0 && shaken > still + 1.5, "{still} then {shaken} dB");
+    let other = swing("gt-flute-8", GREAT, &["sw-tremulant"]);
+    assert!(other < still + 0.5, "the Great moves {other} dB");
+}
+
+#[test]
+fn the_swell_shoe_closes_the_swell_alone_and_its_treble_more() {
+    let mut e = built_in();
+    let mut at = |id: &str, channel: usize, shoe: f32, harmonic: f64| {
+        e.controls.shoes[0] = shoe;
+        e.silence();
+        draw(&mut e, &[id]);
+        press(&mut e, channel, &[48]);
+        let (l, _) = render(&mut e, 72000);
+        db(level(&l[48000..], 130.8128 * harmonic, RATE))
+    };
+    let bass = at("sw-oboe-8", SWELL, 1.0, 1.0) - at("sw-oboe-8", SWELL, 0.0, 1.0);
+    let treble = at("sw-oboe-8", SWELL, 1.0, 20.0) - at("sw-oboe-8", SWELL, 0.0, 20.0);
+    assert!((14.0..19.0).contains(&bass), "{bass} dB");
+    assert!(treble > bass + 6.0, "{treble} dB of treble, {bass} of bass");
+    assert_eq!(at("gt-principal-8", GREAT, 1.0, 1.0), at("gt-principal-8", GREAT, 0.0, 1.0));
+    // a moved shoe makes no step
+    e.controls.shoes[0] = 1.0;
+    e.silence();
+    draw(&mut e, &["sw-flute-4"]);
+    press(&mut e, SWELL, &[60]);
+    render(&mut e, 48000);
+    let before = render(&mut e, 4800).0;
+    e.controls.shoes[0] = 0.0;
+    let moved = render(&mut e, 4800).0;
+    let jump = |x: &[f32]| x.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+    assert!(jump(&moved) < 1.2 * jump(&before));
+}
+
+#[test]
+fn the_crescendo_adds_the_models_steps_over_what_is_drawn() {
+    let mut e = built_in();
+    let organ = e.organ().clone();
+    let steps = organ.crescendo.len();
+    assert_eq!(steps, 15);
+    draw(&mut e, &["pd-trombone-16"]);
+    let drawn = e.controls.drawn;
+    assert_eq!(e.registration(), drawn);
+    for step in 0..=steps {
+        e.controls.crescendo = step as f32 / steps as f32;
+        let now = e.registration();
+        let want = step.checked_sub(1).map_or(drawn, |i| drawn.union(&organ.crescendo[i]));
+        assert_eq!(now, want, "step {step}");
+        assert!(now.stops.has(21), "the player's own stop stays");
+    }
+    let last = e.registration();
+    e.controls.crescendo = 0.0;
+    assert_eq!(e.registration(), drawn, "closing it takes back only what it added");
+    e.controls.tutti = true;
+    assert_eq!(e.registration(), last);
+    assert_eq!(e.controls.drawn, drawn);
+    // and it is heard, louder step by step
+    e.controls.tutti = false;
+    draw(&mut e, &[]);
+    press(&mut e, GREAT, &[48, 55, 60, 64]);
+    let mut loud = vec![];
+    for step in [2, 6, 11, 15] {
+        e.controls.crescendo = step as f32 / steps as f32;
+        render(&mut e, 24000);
+        loud.push(db(rms(&render(&mut e, 24000).0)));
+    }
+    assert!(loud.windows(2).all(|w| w[1] > w[0] + 0.5), "{loud:?}");
+}
+
+#[test]
+fn a_full_organ_stays_below_full_scale() {
+    let mut e = built_in();
+    e.controls.tutti = true;
+    press(&mut e, GREAT, &[48, 52, 55, 60, 64, 67, 72, 76]);
+    press(&mut e, PEDAL, &[36, 43]);
+    let (l, r) = render(&mut e, 96000);
+    let p = peak(&l).max(peak(&r));
+    assert!((0.2..1.0).contains(&p), "peak {p}");
+}
+
+/// A score played in blocks of `block` samples, its events on their own samples.
+fn play(block: usize) -> Vec<f32> {
+    let mut e = built_in();
+    draw(&mut e, &["gt-principal-8", "sw-oboe-8", "sw-gt-8", "sw-tremulant", "gt-flute-8"]);
+    let mut out = vec![];
+    let mut at = 0;
+    for (time, keys, shoe) in [(100, 1u128 << 60, 1.0), (5003, 1 << 64, 0.3), (9001, 0, 0.3), (30011, 1 << 50, 0.9)] {
+        while at < time {
+            let n = block.min(time - at);
+            out.extend(render(&mut e, n).0);
+            at += n;
+        }
+        e.held[GREAT] = keys;
+        e.controls.shoes[0] = shoe;
+    }
+    while at < 40000 {
+        let n = block.min(40000 - at);
+        out.extend(render(&mut e, n).0);
+        at += n;
+    }
+    out
+}
+
+#[test]
+fn the_block_size_does_not_change_a_sample() {
+    let whole = play(40000);
+    assert!(peak(&whole) > 0.01);
+    for block in [1, 16, 37, 128, 1024] {
+        assert!(play(block) == whole, "blocks of {block}");
+    }
+}
+
+#[test]
+fn a_cut_ends_in_a_few_milliseconds_without_a_step() {
+    let mut e = built_in();
+    draw(&mut e, &["pd-principal-16"]);
+    press(&mut e, PEDAL, &[36]);
+    render(&mut e, 48000);
+    e.held = [0; 16];
+    e.cut = true;
+    let (l, _) = render(&mut e, 480);
+    assert_eq!(e.active(), 0);
+    assert!(peak(&l[240..]) < 0.002 * peak(&l[..20]).max(0.01), "{}", peak(&l[240..]));
+}
+
+#[test]
+fn a_key_let_go_and_pressed_at_one_sample_speaks_again() {
+    let mut e = built_in();
+    draw(&mut e, &["gt-principal-8"]);
+    press(&mut e, GREAT, &[60]);
+    render(&mut e, 48000);
+    lift(&mut e, GREAT, &[60]);
+    e.follow();
+    press(&mut e, GREAT, &[60]);
+    render(&mut e, 16);
+    assert_eq!(e.active(), 2, "the pipe that ends and the one that starts");
+}
+
+#[test]
+fn silence_forgets_the_notes_and_keeps_the_controls() {
+    let mut e = built_in();
+    let controls = Controls { volume_db: -6.0, drawn: e.controls.drawn, ..Controls::default() };
+    e.controls = controls.clone();
+    press(&mut e, GREAT, &[60]);
+    render(&mut e, 4800);
+    e.silence();
+    assert_eq!((e.active(), &e.controls), (0, &controls));
+    assert_eq!(peak(&render(&mut e, 480).0), 0.0);
+    press(&mut e, GREAT, &[60]);
+    assert!(peak(&render(&mut e, 4800).0) > 0.0, "it plays again");
+}
+
+#[test]
+fn the_built_in_document_is_the_organ_it_says() {
+    let o = Organ::built_in();
+    assert_eq!((o.id.as_str(), o.name.as_str()), (BUILT_IN_ID, "Oscairn"));
+    let names: Vec<_> = o.divisions.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["Great", "Swell", "Pedal"]);
+    assert_eq!((o.stops.len(), o.couplers.len(), o.tremulants.len()), (22, 8, 2));
+    assert!(o.samples().is_empty(), "it needs no sample");
+}
+
+#[test]
+fn a_document_that_is_wrong_is_refused_with_the_reason() {
+    for (from, to, why) in [
+        (r#""version": 1"#, r#""version": 2"#, "version 2"),
+        (r#""format": "org"#, r#""format": "com"#, "format is"),
+        (r#""slot": 21"#, r#""slot": 512"#, "stop slot 512"),
+        (r#""slot": 21"#, r#""slot": 20"#, "two stops take slot 20"),
+        (r#""to": "swell""#, r#""to": "choir""#, "no division 'choir'"),
+        (r#""rank": "gt-principal-8""#, r#""rank": "nothing""#, "no rank 'nothing'"),
+        (r#""unison_off": true"#, r#""unison_off": false"#, "either `to` or `unison_off`"),
+        (r#""supply": 2000"#, r#""supply": 1e30"#, "supply"),
+        (r#""channel": 2"#, r#""channel": 1"#, "channel 1"),
+        (r#""channel": 2"#, r#""loudness": 2"#, "unknown field"),
+        (r#""source": "modeled""#, r#""source": "sampled""#, "a sampled rank has `pipes`"),
+        (r#""initial": ["#, r#""initial": ["ghost", "#, "'ghost'"),
+        (r#""name": "Swell Tremulant""#, r#""name": """#, "a tremulant's name"),
+    ] {
+        assert!(BUILT_IN.contains(from), "{from}");
+        let error = Organ::read(&BUILT_IN.replacen(from, to, 1)).unwrap_err();
+        assert!(error.contains(why), "{from} -> {to}: {error}");
+    }
+    for cut in (0..BUILT_IN.len()).step_by(997) {
+        assert!(Organ::read(&BUILT_IN[..cut]).is_err());
+    }
+}
+
+#[test]
+fn the_documents_example_is_an_organ() {
+    let page = include_str!("../../../docs/models.md");
+    let example = page.split("```json\n").nth(1).unwrap().split("```").next().unwrap();
+    let organ = Organ::read(example).unwrap();
+    let mut e = Engine::new(Arc::new(organ), vec![], RATE).unwrap();
+    press(&mut e, 0, &[60]);
+    assert!(peak(&render(&mut e, 24000).0) > 0.001);
+}

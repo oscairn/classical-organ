@@ -1,0 +1,111 @@
+# Organ models
+
+A model is one whole organ: its divisions, stops, ranks, couplers, wind chests, swell boxes, tremulants and crescendo. The
+built-in one, **Oscairn**, is compiled in
+([`oscairn.json`](../crates/classical-organ-core/src/oscairn.json) is its document and a full example). Others are
+library items of the type `org.oscairn.classical-organ.model` ([its
+declaration](../Types/org.oscairn.classical-organ/model.json)): a folder `<name>.oorgan-model` holding `model.json`,
+installed under `Items/org.oscairn.classical-organ.model/`.
+
+A document is checked before anything is changed. An unknown field, an unknown reference or a value out of its range
+refuses the whole document, with a message that says where. The largest document is 4 MiB.
+
+## A small organ
+
+```json
+{
+  "format": "org.oscairn.classical-organ.model",
+  "version": 1,
+  "info": {"id": "org.example.chamber-organ", "name": "Chamber Organ"},
+  "chests": [{"id": "main", "capacity": 250, "supply": 1500, "enclosure": "box"}],
+  "enclosures": [{"id": "box", "name": "Box", "closed": {"level": -14, "shelf_hz": 900, "shelf": -12}}],
+  "divisions": [{"id": "manual", "name": "Manual", "channel": 1}],
+  "ranks": [
+    {
+      "id": "flute", "source": "modeled", "footage": 8, "low": 36, "high": 96, "chest": "main", "spread": 0.4,
+      "pipe": {
+        "kind": "flue",
+        "harmonics": [[36, [0, -30, -14, -40, -26]], [96, [0, -40, -30]]],
+        "speaking": {"ms": [[36, 80], [96, 15]], "tilt": -8},
+        "chiff": {"level": -18, "ms": [[36, 70], [96, 18]]},
+        "breath": -56, "drift": 1, "variation": 0.5,
+        "release": [[36, 150], [96, 50]]
+      }
+    }
+  ],
+  "stops": [
+    {"slot": 0, "id": "gedackt-8", "name": "Gedackt 8'", "division": "manual", "ranks": [{"rank": "flute"}]},
+    {"slot": 1, "id": "flute-4", "name": "Flute 4'", "division": "manual", "ranks": [{"rank": "flute", "shift": 12}]}
+  ],
+  "couplers": [{"slot": 0, "id": "octave", "name": "Octave", "from": "manual", "to": "manual", "shift": 12}],
+  "tremulants": [{"slot": 0, "id": "tremulant", "name": "Tremulant", "chests": ["main"], "rate": 5.5, "depth": 0.1}],
+  "initial": ["gedackt-8"],
+  "crescendo": [["gedackt-8"], ["flute-4"], ["octave"]]
+}
+```
+
+## Fields
+
+`info` is the library's block: `id` and `name` are needed, and the other members the library writes are accepted. An id
+is permanent: saved sounds name the model by it.
+
+| List | At most | Members |
+| --- | --- | --- |
+| `chests` | 32 | `id`; `capacity`, the air it stores, and `supply`, the air that comes in, both in pipes for one unit of pressure; `enclosure`, the swell box it stands in, if any |
+| `enclosures` | 8 | `id`, `name`; `closed`: the box's `level` in dB with the shoe closed, and `shelf`, what is lost beyond it above `shelf_hz` |
+| `divisions` | 8 | `id`, `name`; `channel`, its MIDI channel, 1 to 16. A channel no division has plays the first |
+| `ranks` | 512 | [below](#ranks) |
+| `stops` | 512 | `slot`, `id`, `name`, `division`; `ranks`, 1 to 16 of `{"rank", "shift"}`, `shift` in semitones above the key |
+| `couplers` | 64 | `slot`, `id`, `name`; `from`, the division whose keys it takes, `to`, the one that sounds, and `shift` in semitones; or `"unison_off": true` in place of `to`: `from`'s own keys no longer sound it |
+| `tremulants` | 16 | `slot`, `id`, `name`; the `chests` it shakes, `rate` in Hz, `depth` as a part of the pressure |
+| `initial` | | the stops, couplers and tremulants drawn when the organ is chosen, by id |
+| `crescendo` | 128 | its steps after "none", each a list of ids it adds to the steps before |
+
+A **slot** ties a stop, coupler or tremulant to a parameter ([ids](parameters.md)), so it is permanent too: automation
+and saved sounds follow it. An enclosure's slot is its place in the list. Stops, couplers and tremulants share one set of
+ids.
+
+A pipe that several stops or couplers ask for sounds once, as in an organ. Couplers take the keys that are played, not
+the ones another coupler adds.
+
+### Ranks
+
+`id`; `source`, `modeled` or `sampled`; `footage`, 8 for a rank that sounds the key's own pitch; `low` and `high`, its
+first and last key; `chest`; `level` in dB; `spread`, how far left and right its pipes stand, 0 to 1; and `wind`:
+`airflow`, the air of its middle C pipe (1), and what a whole unit of pressure does to its `pitch` in cents (40) and
+`level` in dB (12).
+
+Values that change over a rank are `[key, value]` points with straight lines between them. A key is a MIDI key.
+
+A **modeled** rank has `pipe`:
+
+| Member | What it is |
+| --- | --- |
+| `kind` | `flue` or `reed`: a reed sounds almost whole at once and starts a little flat |
+| `harmonics` | `[key, [dB, ...]]` points: each harmonic's level from the first, at most 64 |
+| `speaking` | `ms`, the time to come to speech, and `tilt`, how much softer each next harmonic is until then, dB |
+| `chiff` | optional: the noise of the attack, `level` in dB and `ms` |
+| `breath` | optional: the noise of the sounding pipe, dB |
+| `detune` | cents off, for a celeste |
+| `drift`, `variation` | how far a pipe wanders, in cents, and how much each differs from its neighbours, 0 to 1 |
+| `release` | the time it dies away in, ms |
+
+A **sampled** rank has `pipes`, a list by rising `key`. A key without one is silent. Each pipe has `tune` (cents),
+`level` (dB) and
+
+- `attacks`, 1 to 4 of `{"sample", "loops", "max_silence_ms"}`. `loops` is up to 16 `[start, end]` pairs of frames, the
+  end not played: the pipe plays to the end of one, goes to its start, and draws the next among those still ahead.
+  `max_silence_ms` chooses the attack by how long the pipe has been silent: the limits rise and the last has none.
+- `releases`, up to 4 of `{"sample", "start", "max_hold_ms"}`. `start` is the first frame, for a tail inside the attack's
+  own recording. `max_hold_ms` chooses the tail by how long the key was held, in the same way. Without releases, the loop
+  fades.
+
+A `sample` is the id of a sample in an installed Oscairn Sample Pack (64 hex digits). Modeled and sampled ranks may stand
+in one organ, on the same chests and in the same boxes.
+
+## Limits today
+
+- A model's samples are held in memory whole, at most 128 MiB of them.
+- A release joins its loop with a short crossfade, not matched in phase.
+- At most 384 pipes sound at once. Past that, the quietest that is dying away gives its place.
+- Mixtures do not break back: a stop plays each of its ranks at one interval over the whole keyboard.
