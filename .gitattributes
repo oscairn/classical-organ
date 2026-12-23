@@ -1,0 +1,3 @@
+# the same bytes on every platform: the plugin embeds oscairn.json
+* text=auto eol=lf
+*.osp binary
