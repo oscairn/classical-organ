@@ -13,7 +13,7 @@ use oscairn_sample_playback::math::Real;
 use oscairn_sample_playback::SampleView;
 
 use crate::document::{Organ, Source, Wind};
-use crate::lanes::{columns, turn, Floats, Words, LANES};
+use crate::lanes::{columns, fetch, turn, Floats, Words, LANES};
 use crate::pipe::{self, PAST};
 use crate::sampled::{self, Play};
 use crate::{approach, bend, gain, Random, Registration, CHESTS, DIVISIONS, ENCLOSURES, TREMULANTS};
@@ -77,10 +77,10 @@ struct Modeled {
     /// Its place in the engine's modeled pipes.
     pipe: u32,
     phase: u32,
+    band: [f32; 2],
     /// Speaking 0 to steady 1.
     spoken: f32,
     chiff: f32,
-    band: [f32; 2],
     drift: f32,
 }
 
@@ -648,8 +648,8 @@ impl Engine {
         let n = left.len();
         let mut buses: Buses = [[[0.0; TICK]; 2]; BUSES];
         let mut used = [false; BUSES];
-        // modeled pipes of one kind, waiting to go through `modeled` together, in the voices' order
-        let (mut group, mut count, mut kind) = ([0usize; LANES], 0, (false, false));
+        // modeled pipes of each kind (steady, noisy), waiting to go through `modeled` together
+        let mut waiting = [([0usize; LANES], 0); 4];
         for i in 0..self.top {
             let v = &mut self.voices[i];
             if !v.on {
@@ -661,22 +661,17 @@ impl Engine {
                 Sound::Modeled(m) => {
                     let p = &self.modeled[m.pipe as usize];
                     let steady = v.held && m.spoken == 1.0 && v.envelope == 1.0 && m.chiff == 0.0;
-                    let this = (steady, p.breath > 0.0 || m.chiff > 0.0);
-                    if count == LANES || (count > 0 && this != kind) {
-                        self.lanes(&group[..count], kind, &mut buses, n);
-                        count = 0;
+                    let kind = usize::from(steady) * 2 + usize::from(p.breath > 0.0 || m.chiff > 0.0);
+                    let (group, count) = &mut waiting[kind];
+                    group[*count] = i;
+                    *count += 1;
+                    if *count == LANES {
+                        *count = 0;
+                        let group = *group;
+                        self.lanes(&group, kind, &mut buses, n);
                     }
-                    (group[count], kind) = (i, this);
-                    count += 1;
                 }
-                Sound::Sampled(_) => {
-                    // the modeled pipes before it are added before it, as one at a time would
-                    if count > 0 {
-                        self.lanes(&group[..count], kind, &mut buses, n);
-                        count = 0;
-                    }
-                    let v = &mut self.voices[i];
-                    let Sound::Sampled(s) = &mut v.sound else { unreachable!() };
+                Sound::Sampled(s) => {
                     let [left, right] = &mut buses[bus];
                     let p = &self.sampled[s.pipe as usize];
                     let ratio = v.pitch * p.tune / self.rate;
@@ -702,8 +697,8 @@ impl Engine {
                 }
             }
         }
-        if count > 0 {
-            self.lanes(&group[..count], kind, &mut buses, n);
+        for (kind, (group, count)) in waiting.iter().enumerate().filter(|(_, (_, count))| *count > 0) {
+            self.lanes(&group[..*count], kind, &mut buses, n);
         }
         let mut sum = [[0.0f32; 2]; TICK];
         for (bus, out) in buses.iter().enumerate() {
@@ -730,9 +725,9 @@ impl Engine {
         }
     }
 
-    /// The modeled pipes `group` (of one `kind`: steady, noisy) through `n` samples together, added to their buses
-    /// one after the other.
-    fn lanes(&mut self, group: &[usize], kind: (bool, bool), buses: &mut Buses, n: usize) {
+    /// The modeled pipes `group` (of one `kind`: 2 if steady, and 1 if noisy) through `n` samples together, added to
+    /// their buses one after the other.
+    fn lanes(&mut self, group: &[usize], kind: usize, buses: &mut Buses, n: usize) {
         // a lane with no pipe of its own repeats the first's, and its sound and state are thrown away
         let voices: [&Voice; LANES] = lanes(|k| &self.voices[group[if k < group.len() { k } else { 0 }]]);
         let sounds = voices.map(|v| match &v.sound {
@@ -740,50 +735,63 @@ impl Engine {
             Sound::Sampled(_) => unreachable!(),
         });
         let pipes = sounds.map(|m| &self.modeled[m.pipe as usize]);
-        let dying = |k: usize| if voices[k].cut { self.cut_step } else { pipes[k].release };
-        let wave = |k: usize, which: usize| {
-            let frames = (1 << pipes[k].bits) + PAST;
-            let at = pipes[k].wave as usize + which * frames;
-            &self.waves[at..at + frames]
-        };
-        let floats = |f: &dyn Fn(usize) -> f32| Floats::new(lanes(f));
+        // four values of each pipe at a time: read as a row, turned to a lane each
+        #[inline(always)]
+        fn rows(f: impl Fn(usize) -> [f32; 4]) -> [Floats; 4] {
+            turn(lanes(|k| Floats::new(f(k))))
+        }
+        let [low, high, spoken, chiff] = rows(|k| {
+            let m = sounds[k];
+            [m.band[0], m.band[1], m.spoken, m.chiff]
+        });
         // on release the upper harmonics die first
-        let to = floats(&|k| if voices[k].held { 1.0 } else { 0.0 });
+        let [envelope, to, by, bright] = rows(|k| match (voices[k], pipes[k]) {
+            (v, p) if v.held => [v.envelope, 1.0, p.attack, p.speak],
+            (v, p) => {
+                let dying = if v.cut { self.cut_step } else { p.release };
+                [v.envelope, 0.0, dying, dying * 1.5]
+            }
+        });
+        let [band, breath, decay, scale] = rows(|k| {
+            let p = pipes[k];
+            [p.band, p.breath, p.chiff_decay, p.scale]
+        });
         let mut l = Lanes {
-            speaking: lanes(|k| wave(k, 0)),
-            steady: lanes(|k| wave(k, 1)),
-            bits: Words::new(lanes(|k| pipes[k].bits)),
-            scale: floats(&|k| pipes[k].scale),
+            waves: &self.waves,
+            wave: lanes(|k| pipes[k].wave as usize),
+            bits: lanes(|k| pipes[k].bits),
+            scale,
             phase: Words::new(lanes(|k| sounds[k].phase)),
             step: Words::new(lanes(|k| (pipes[k].step * voices[k].pitch) as u32)),
-            envelope: floats(&|k| voices[k].envelope),
-            spoken: floats(&|k| sounds[k].spoken),
-            chiff: floats(&|k| sounds[k].chiff),
-            low: floats(&|k| sounds[k].band[0]),
-            high: floats(&|k| sounds[k].band[1]),
+            envelope,
+            spoken,
+            chiff,
+            low,
+            high,
             random: Words::new(lanes(|k| voices[k].random.0)),
             to,
-            by: floats(&|k| if voices[k].held { pipes[k].attack } else { dying(k) }),
-            bright: floats(&|k| if voices[k].held { pipes[k].speak } else { dying(k) * 1.5 }),
-            band: floats(&|k| pipes[k].band),
-            breath: floats(&|k| pipes[k].breath),
-            decay: floats(&|k| pipes[k].chiff_decay),
+            by,
+            bright,
+            band,
+            breath,
+            decay,
         };
         let mut x = [Floats::all(0.0); TICK];
         match kind {
-            (true, true) => modeled::<true, true>(&mut l, self.controls.chiff, &mut x[..n]),
-            (true, false) => modeled::<true, false>(&mut l, self.controls.chiff, &mut x[..n]),
-            (false, true) => modeled::<false, true>(&mut l, self.controls.chiff, &mut x[..n]),
-            (false, false) => modeled::<false, false>(&mut l, self.controls.chiff, &mut x[..n]),
+            3 => modeled::<true, true>(&mut l, self.controls.chiff, &mut x[..n]),
+            2 => modeled::<true, false>(&mut l, self.controls.chiff, &mut x[..n]),
+            1 => modeled::<false, true>(&mut l, self.controls.chiff, &mut x[..n]),
+            _ => modeled::<false, false>(&mut l, self.controls.chiff, &mut x[..n]),
         }
-        let (phase, envelope, spoken) = (l.phase.array(), l.envelope.array(), l.spoken.array());
-        let (chiff, low, high, random) = (l.chiff.array(), l.low.array(), l.high.array(), l.random.array());
+        let (phase, envelope, random) = (l.phase.array(), l.envelope.array(), l.random.array());
+        let after = turn([l.low, l.high, l.spoken, l.chiff]);
         let mut to = [(0usize, [Floats::all(0.0); 2]); LANES];
         for (k, &i) in group.iter().enumerate() {
             let v = &mut self.voices[i];
             (v.envelope, v.random) = (envelope[k], Random(random[k]));
             let Sound::Modeled(m) = &mut v.sound else { unreachable!() };
-            (m.phase, m.spoken, m.chiff, m.band) = (phase[k], spoken[k], chiff[k], [low[k], high[k]]);
+            let [low, high, spoken, chiff] = after[k].array();
+            (m.phase, m.band, m.spoken, m.chiff) = (phase[k], [low, high], spoken, chiff);
             to[k] = (usize::from(v.bus), v.level.map(|level| Floats::all(level * v.blow)));
         }
         // four samples of each pipe at a time; those from `n` on are silent, and no one hears them
@@ -819,9 +827,10 @@ impl Voice {
 /// [`LANES`] modeled pipes as [`modeled`] moves them, each lane one pipe. Each pipe's phase, noise and envelopes are a
 /// chain of steps that wait on each other; side by side, one instruction does a step of all four.
 struct Lanes<'a> {
-    speaking: [&'a [i16]; LANES],
-    steady: [&'a [i16]; LANES],
-    bits: Words,
+    waves: &'a [i16],
+    /// Where each pipe's waves start, and their frames' power of two.
+    wave: [usize; LANES],
+    bits: [u32; LANES],
     scale: Floats,
     phase: Words,
     step: Words,
@@ -846,24 +855,55 @@ struct Lanes<'a> {
 #[inline(always)]
 fn modeled<const STEADY: bool, const NOISY: bool>(l: &mut Lanes, chiff: f32, out: &mut [Floats]) {
     // in locals and not behind `l`, so that it stays in registers and not in memory between two samples
-    let Lanes { bits, scale, step, to, by, bright, band, breath, decay, .. } = *l;
-    let (mut phase, mut envelope, mut spoken, mut chiffs) = (l.phase, l.envelope, l.spoken, l.chiff);
+    let Lanes { waves, scale, step, to, by, bright, band, breath, decay, .. } = *l;
+    let (phase, mut envelope, mut spoken, mut chiffs) = (l.phase, l.envelope, l.spoken, l.chiff);
     let (mut low, mut high, mut random) = (l.low, l.high, l.random);
     // of a phase's 32 bits, the top `bits` are the frame; 24 of the rest, exact in a float, are how far past it
-    let down = Words::new(bits.array().map(|bits| 32 - bits));
+    let (bits, down) = (Words::new(l.bits), Words::new(l.bits.map(|bits| 32 - bits)));
+    let frames = l.bits.map(|bits| (1usize << bits) + PAST);
+    let within = |k: usize| (1..=16).contains(&l.bits[k]) && l.wave[k] + 2 * frames[k] <= waves.len();
+    assert!((0..LANES).all(within));
+    // SAFETY: both of a pipe's waves lie in `waves`, by the assertion
+    let (first, second) =
+        unsafe { (lanes(|k| waves.as_ptr().add(l.wave[k])), lanes(|k| waves.as_ptr().add(l.wave[k] + frames[k]))) };
     let eight = Words::new([8; LANES]);
     let one = Floats::all(1.0);
-    for out in out {
-        let at = phase.right(down).array();
-        let past = phase.left(bits).right(eight).floats() * (1.0 / (1u32 << 24) as f32);
-        let mut x = read(&l.steady, at, past) * scale;
+    // the waves first, two samples side by side: the processor works on one's while the other's steps wait on each other
+    let (mut steady, mut speaking) = ([Floats::all(0.0); TICK], [Floats::all(0.0); TICK]);
+    let mut then = phase;
+    let four = step.left(Words::new([2; LANES]));
+    for t in (0..out.len()).step_by(2) {
+        let at = [then, then + step];
+        then = at[1] + step;
+        let frame = at.map(|p| p.right(down).array());
+        // a Tutti's waves are more than the cache next to the processor holds: ask for the frames four samples on
+        for frame in [then + four, then + four + step].map(|p| p.right(down).array()) {
+            for k in 0..LANES {
+                fetch(second[k].wrapping_add(frame[k] as usize));
+                if !STEADY {
+                    fetch(first[k].wrapping_add(frame[k] as usize));
+                }
+            }
+        }
+        let past = at.map(|p| p.left(bits).right(eight).floats() * (1.0 / (1u32 << 24) as f32));
+        let read = |wave: &[*const i16; LANES]| {
+            // SAFETY: a frame is a phase's top `bits` bits, below `1 << bits`, and each wave has PAST frames past those
+            let rows = [0, 1].map(|s| lanes(|k| unsafe { &*wave[k].add(frame[s][k] as usize).cast() }));
+            [pipe::cubic(columns(rows[0]), past[0]) * scale, pipe::cubic(columns(rows[1]), past[1]) * scale]
+        };
+        [steady[t], steady[t + 1]] = read(&second);
+        if !STEADY {
+            [speaking[t], speaking[t + 1]] = read(&first);
+        }
+    }
+    let n = out.len() as u32;
+    for (out, (steady, speaking)) in out.iter_mut().zip(steady.into_iter().zip(speaking)) {
+        let mut x = steady;
         if !STEADY {
             envelope = envelope + (to - envelope) * by;
             spoken = spoken + (to - spoken) * bright;
-            let speaking = read(&l.speaking, at, past) * scale;
             x = (speaking + (x - speaking) * spoken) * envelope;
         }
-        phase = phase + step;
         if NOISY {
             // white noise through a band-pass (a state-variable filter)
             random = random.xorshift();
@@ -880,16 +920,9 @@ fn modeled<const STEADY: bool, const NOISY: bool>(l: &mut Lanes, chiff: f32, out
         }
         *out = x;
     }
-    (l.phase, l.envelope, l.spoken, l.chiff) = (phase, envelope, spoken, chiffs);
+    l.phase = phase + Words::new(step.array().map(|step| step.wrapping_mul(n)));
+    (l.envelope, l.spoken, l.chiff) = (envelope, spoken, chiffs);
     (l.low, l.high, l.random) = (low, high, random);
-}
-
-/// Each lane's wave at its frame and `past` it. The first of the four frames read is the one at the phase: a constant shift
-/// of one frame, the same for every pipe.
-#[inline(always)]
-fn read(waves: &[&[i16]; LANES], at: [u32; LANES], past: Floats) -> Floats {
-    let rows = lanes(|k| waves[k][at[k] as usize..].first_chunk().expect("a wave has 3 frames past its end"));
-    pipe::cubic(columns(rows), past)
 }
 
 /// One value a lane.

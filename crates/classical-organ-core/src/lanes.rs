@@ -165,6 +165,18 @@ pub fn columns(rows: [&[i16; 4]; LANES]) -> [Floats; 4] {
     arch::columns(rows).map(Floats)
 }
 
+/// Asks the processor to bring what is at `at` into its cache, while the work goes on. Any address is fine.
+#[inline(always)]
+pub fn fetch(at: *const i16) {
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: a prefetch is a hint: it changes nothing a program sees, and never faults
+    unsafe {
+        core::arch::asm!("prfm pldl1keep, [{}]", in(reg) at, options(readonly, nostack, preserves_flags))
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let _ = at;
+}
+
 impl Add for Floats {
     type Output = Self;
     #[inline(always)]
