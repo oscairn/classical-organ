@@ -40,8 +40,10 @@ gives more. Both are our reading of the style.
 
 - On the consoles a Voice Palette or second voice takes the place of the voice on the same tab. Here it is a stop of its
   own, marked (VP) or (2nd), and both can be drawn at once.
-- Left out: Melody and Bass couplers, Manual Bass, Library and MIDI voices, antiphonal and real pipes, the 790C's Flute
-  Tremulant II, Allen's Tuba Unenclosed Uncoupled, and the other styles of the Imagine 235 and the Johannus organs.
+- Melody and Bass couplers are not in the models: they are plugin parameters, the same for every model, added in
+  [#14](https://github.com/oscairn/classical-organ/pull/14).
+- Left out: Manual Bass, Library and MIDI voices, antiphonal and real pipes, the 790C's Flute Tremulant II, Allen's
+  Tuba Unenclosed Uncoupled, and the other styles of the Imagine 235 and the Johannus organs.
 - Divisional pistons are not in the model format.
 - The factory Generals cannot be changed on the consoles, nor here: a changed registration is saved with the sound.
 - The Opus 250 has two swell pedals. That the second one moves the Great and Pedal is our assumption.
