@@ -13,7 +13,7 @@ use oscairn_sample_playback::math::Real;
 use oscairn_sample_playback::SampleView;
 
 use crate::document::{Organ, Source, Wind};
-use crate::pipe::{self, STRIDE};
+use crate::pipe::{self, PAST};
 use crate::sampled::{self, Play};
 use crate::{approach, gain, ratio, Random, Registration, CHESTS, DIVISIONS, ENCLOSURES, TREMULANTS};
 
@@ -171,7 +171,7 @@ pub struct Engine {
     rate: f32,
     now: u64,
     until_tick: usize,
-    waves: Vec<f32>,
+    waves: Vec<i16>,
     modeled: Vec<pipe::Pipe>,
     sampled: Vec<sampled::Pipe>,
     samples: Vec<SampleView>,
@@ -219,7 +219,7 @@ impl Engine {
         }
         let names = organ.samples();
         let sine = pipe::sine();
-        let mut waves = Vec::with_capacity(organ.modeled_pipes() * 2 * STRIDE);
+        let mut waves = Vec::new();
         let (mut modeled, mut sampled) = (Vec::with_capacity(organ.modeled_pipes()), Vec::new());
         let (mut ranks, mut pipes) = (Vec::with_capacity(organ.ranks.len()), Vec::new());
         let mut tail = 0.0f32;
@@ -254,6 +254,7 @@ impl Engine {
             }
             ranks.push(RankAt { keys, first: first as u32, low: rank.low });
         }
+        waves.shrink_to_fit();
         let ticks = rate / TICK as f32;
         let idle = |i| Voice {
             on: false,
@@ -338,7 +339,7 @@ impl Engine {
     /// Bytes of its modeled waves and of its samples.
     pub fn bytes(&self) -> (usize, usize) {
         let samples = self.samples.iter().flat_map(|s| s.buffers()).map(|b| b.len() * 2).sum();
-        (self.waves.len() * 4, samples)
+        (self.waves.len() * 2, samples)
     }
     /// What sounds for the crescendo and Tutti beside what is drawn, joined with it.
     pub fn registration(&self) -> Registration {
@@ -736,13 +737,14 @@ impl Engine {
         });
         let pipes = sounds.map(|m| &self.modeled[m.pipe as usize]);
         let dying = |k: usize| if voices[k].cut { self.cut_step } else { pipes[k].release };
-        let wave = |k: usize, at: usize| {
-            let at = pipes[k].wave as usize + at;
-            self.waves[at..].first_chunk::<STRIDE>().expect("a pipe's waves are in the engine's")
+        let wave = |k: usize, which: usize| {
+            let frames = (1 << pipes[k].bits) + PAST;
+            let at = pipes[k].wave as usize + which * frames;
+            &self.waves[at..at + frames]
         };
         let mut l = Lanes {
             speaking: lanes(|k| wave(k, 0)),
-            steady: lanes(|k| wave(k, STRIDE)),
+            steady: lanes(|k| wave(k, 1)),
             phase: sounds.map(|m| m.phase),
             step: lanes(|k| (pipes[k].step * voices[k].pitch) as u32),
             envelope: voices.map(|v| v.envelope),
@@ -799,8 +801,8 @@ const LANES: usize = 4;
 
 /// [`LANES`] modeled pipes as [`modeled`] moves them, each lane one pipe.
 struct Lanes<'a> {
-    speaking: [&'a [f32; STRIDE]; LANES],
-    steady: [&'a [f32; STRIDE]; LANES],
+    speaking: [&'a [i16]; LANES],
+    steady: [&'a [i16]; LANES],
     phase: [u32; LANES],
     step: [u32; LANES],
     envelope: [f32; LANES],
@@ -830,14 +832,15 @@ fn modeled<const STEADY: bool, const NOISY: bool>(l: &mut Lanes, chiff: f32, out
     let band: [f32; LANES] = lanes(|k| l.pipe[k].band);
     let breath: [f32; LANES] = lanes(|k| l.pipe[k].breath);
     let decay: [f32; LANES] = lanes(|k| l.pipe[k].chiff_decay);
+    let (bits, scale): ([u32; LANES], [f32; LANES]) = (lanes(|k| l.pipe[k].bits), lanes(|k| l.pipe[k].scale));
     for out in out {
         let mut x = if STEADY {
             // most of the pipes, most of the time
-            read(&l.steady, phase)
+            read(&l.steady, bits, scale, phase)
         } else {
             envelope = lanes(|k| envelope[k] + (to[k] - envelope[k]) * by[k]);
             spoken = lanes(|k| spoken[k] + (brighter[k] - spoken[k]) * bright[k]);
-            let (a, b) = (read(&l.speaking, phase), read(&l.steady, phase));
+            let (a, b) = (read(&l.speaking, bits, scale, phase), read(&l.steady, bits, scale, phase));
             lanes(|k| (a[k] + (b[k] - a[k]) * spoken[k]) * envelope[k])
         };
         phase = lanes(|k| phase[k].wrapping_add(step[k]));
@@ -870,29 +873,29 @@ fn lanes<T>(mut f: impl FnMut(usize) -> T) -> [T; LANES] {
 
 /// Each lane's wave at its phase, as [`pipe::read`].
 #[inline(always)]
-fn read(waves: &[&[f32; STRIDE]; LANES], phase: [u32; LANES]) -> [f32; LANES] {
-    let (at, f) = (lanes(|k| pipe::at(phase[k]).0), lanes(|k| pipe::at(phase[k]).1));
-    let rows: [&[f32; 4]; LANES] =
+fn read(waves: &[&[i16]; LANES], bits: [u32; LANES], scale: [f32; LANES], phase: [u32; LANES]) -> [f32; LANES] {
+    let (at, f) = (lanes(|k| pipe::at(phase[k], bits[k]).0), lanes(|k| pipe::at(phase[k], bits[k]).1));
+    let rows: [&[i16; 4]; LANES] =
         lanes(|k| waves[k][at[k]..].first_chunk().expect("a wave has 3 frames past its end"));
     let [a, b, c, d] = frames(rows);
-    lanes(|k| pipe::cubic([a[k], b[k], c[k], d[k]], f[k]))
+    lanes(|k| pipe::cubic([a[k], b[k], c[k], d[k]], f[k]) * scale[k])
 }
 
 /// Four rows of four frames, a lane's a row, turned to a frame a row.
 #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
 #[inline(always)]
-fn frames(rows: [&[f32; 4]; LANES]) -> [[f32; LANES]; 4] {
-    core::array::from_fn(|j| lanes(|k| rows[k][j]))
+fn frames(rows: [&[i16; 4]; LANES]) -> [[f32; LANES]; 4] {
+    core::array::from_fn(|j| lanes(|k| f32::from(rows[k][j])))
 }
 
 /// [`frames`] in NEON's own instructions: the compiler makes more than twice as many of the portable one.
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline(always)]
-fn frames(rows: [&[f32; 4]; LANES]) -> [[f32; LANES]; 4] {
+fn frames(rows: [&[i16; 4]; LANES]) -> [[f32; LANES]; 4] {
     use core::arch::aarch64::*;
-    // SAFETY: the build has NEON; each row is four floats, read whole; a float32x4_t is four floats
+    // SAFETY: the build has NEON; each row is four 16-bit frames, read whole; a float32x4_t is four floats
     unsafe {
-        let [r0, r1, r2, r3] = rows.map(|r| vld1q_f32(r.as_ptr()));
+        let [r0, r1, r2, r3] = rows.map(|r| vcvtq_f32_s32(vmovl_s16(vld1_s16(r.as_ptr()))));
         let (t0, t1, t2, t3) = (vtrn1q_f32(r0, r1), vtrn2q_f32(r0, r1), vtrn1q_f32(r2, r3), vtrn2q_f32(r2, r3));
         let low = |x, y| vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(x), vreinterpretq_f64_f32(y)));
         let high = |x, y| vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(x), vreinterpretq_f64_f32(y)));

@@ -501,3 +501,10 @@ fn the_documents_example_is_an_organ() {
     press(&mut e, 0, &[60]);
     assert!(peak(&render(&mut e, 24000).0) > 0.001);
 }
+
+#[test]
+fn the_built_in_organs_waves_fit_in_little_memory() {
+    // 16-bit and as short as each pipe's harmonics allow: about a ninth of two 1027-frame float waves a pipe
+    let e = built_in();
+    assert!(e.bytes().0 < 1_200_000, "{} bytes", e.bytes().0);
+}
