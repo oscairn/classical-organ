@@ -194,6 +194,8 @@ pub struct Engine {
     active: usize,
     /// Every voice below this one is on.
     free: usize,
+    /// Every voice from this one on is off: the loops over the voices stop here.
+    top: usize,
     chests: [ChestNow; CHESTS],
     tremulants: [TremulantNow; TREMULANTS],
     enclosures: [EnclosureNow; ENCLOSURES],
@@ -293,6 +295,7 @@ impl Engine {
             voices: (0..VOICES as u32).map(idle).collect(),
             active: 0,
             free: 0,
+            top: 0,
             chests: core::array::from_fn(|_| ChestNow { pressure: 1.0, wind: 1.0 }),
             tremulants: Default::default(),
             enclosures: core::array::from_fn(|i| {
@@ -363,6 +366,7 @@ impl Engine {
         }
         self.active = 0;
         self.free = 0;
+        self.top = 0;
         self.now = START;
         self.ended.fill(0);
         self.blows.fill((0, 1.0));
@@ -469,7 +473,7 @@ impl Engine {
         }
         if self.cut && self.held == [0; 16] {
             // with no key left, the pipes already dying away end too
-            self.voices.iter_mut().for_each(|v| v.cut = true);
+            self.voices[..self.top].iter_mut().for_each(|v| v.cut = true);
         }
         self.cut = false;
     }
@@ -538,6 +542,7 @@ impl Engine {
         if free.is_some() {
             self.free = v + 1;
         }
+        self.top = self.top.max(v + 1);
         self.voice_of[place] = v as u16;
     }
 
@@ -560,7 +565,7 @@ impl Engine {
         let c = &self.controls;
         let dt = TICK as f32 / self.rate;
         let mut demand = [0.0f32; CHESTS];
-        for v in self.voices.iter().filter(|v| v.on && v.held) {
+        for v in self.voices[..self.top].iter().filter(|v| v.on && v.held) {
             demand[usize::from(v.chest)] += v.airflow;
         }
         let mut shake = [0.0f32; CHESTS];
@@ -590,7 +595,7 @@ impl Engine {
             now.shelf_step = (shelf - now.shelf) / TICK as f32;
         }
         self.volume_step = (gain(c.volume_db) - self.volume) * self.shoe_step / TICK as f32;
-        for (i, v) in self.voices.iter_mut().enumerate().filter(|(_, v)| v.on) {
+        for (i, v) in self.voices[..self.top].iter_mut().enumerate().filter(|(_, v)| v.on) {
             if v.envelope < SILENCE && !v.held {
                 v.envelope = 0.0;
             }
@@ -629,6 +634,9 @@ impl Engine {
             };
             v.blown(wind, c.tuning, c.instability, &self.modeled, blow);
         }
+        while self.top > 0 && !self.voices[self.top - 1].on {
+            self.top -= 1;
+        }
     }
 
     /// Up to [`TICK`] samples with the wind as it is.
@@ -638,7 +646,7 @@ impl Engine {
         let mut used = [false; BUSES];
         // modeled pipes of one kind, waiting to go through `modeled` together, in the voices' order
         let (mut group, mut count, mut kind) = ([0usize; LANES], 0, (false, false));
-        for i in 0..self.voices.len() {
+        for i in 0..self.top {
             let v = &mut self.voices[i];
             if !v.on {
                 continue;
