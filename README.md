@@ -11,6 +11,7 @@ A physically modeled and sampled pipe / classical organ CLAP instrument for the 
 
 - [`crates/classical-organ-core`](crates/classical-organ-core): the engine, `no_std`, without allocation while playing.
 - [`crates/classical-organ-clap`](crates/classical-organ-clap): the CLAP plugin, on the Oscairn plugin SDK.
+- [`crates/classical-organ-convert`](crates/classical-organ-convert): CLI (`oscairn-organ-convert`) to convert GrandOrgue (`.organ`) and unencrypted Hauptwerk (`.Organ_Hauptwerk_xml`) sample sets into RFC 0052 models and `.osp` sample packs.
 - [`Types/`](Types), [`Layouts/`](Layouts): the model type's declaration and the plugin's screens.
 - [Organ models](docs/models.md) and [parameters](docs/parameters.md).
 

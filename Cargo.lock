@@ -46,6 +46,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oscairn-classical-organ-convert"
+version = "0.1.0"
+dependencies = [
+ "oscairn-classical-organ-core",
+ "oscairn-sample-io",
+ "oscairn-sample-playback",
+ "samplepack",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oscairn-classical-organ-core"
 version = "0.1.0"
 dependencies = [
