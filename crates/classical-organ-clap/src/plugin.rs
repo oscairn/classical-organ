@@ -266,7 +266,7 @@ impl Plugin for ClassicalOrgan {
 
     fn memory(&self, _rate: f64, _max_frames: u32) -> Option<Memory> {
         let (waves, samples) = self.shared.main().model.bytes();
-        Some(Memory { shared_bytes: waves, context_bytes: 0, asset_bytes: samples })
+        Some(Memory { shared_bytes: waves, context_bytes: Engine::CONTEXT_BYTES as u64, asset_bytes: samples })
     }
 
     fn assets(&self, out: &mut Vec<Asset>) {

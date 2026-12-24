@@ -73,9 +73,11 @@ fn each_of_512_stops_draws_its_own_rank_on_its_own_division() {
     lift(&mut e, 511 % 8, &[60]);
     render(&mut e, 1);
     assert_eq!(e.sounding(511), 0);
-    // everything at once: more pipes than voices, and still nothing sticks
+    // everything at once: more pipes than voices (3 keys * 512 stops = 1536 > 1024), and still nothing sticks
     (0..STOPS).for_each(|s| e.controls.drawn.stops.set(s, true));
-    press(&mut e, 7, &[60, 61]);
+    for channel in 0..8 {
+        press(&mut e, channel, &[60, 61, 62]);
+    }
     render(&mut e, 4800);
     assert_eq!(e.active(), classical_organ_core::engine::VOICES);
     e.held = [0; 16];

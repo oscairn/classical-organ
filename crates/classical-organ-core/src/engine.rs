@@ -18,7 +18,7 @@ use crate::sampled::{self, Play};
 use crate::{approach, gain, ratio, Random, Registration, CHESTS, DIVISIONS, ENCLOSURES, TREMULANTS};
 
 /// Pipes sounding at once, releases included.
-pub const VOICES: usize = 384;
+pub const VOICES: usize = 1024;
 /// Samples between two steps of the wind, the tremulants and the enclosures.
 pub const TICK: usize = 16;
 /// A pipe of level 0 dB is this loud (RMS), so that a full organ stays below full scale.
@@ -199,6 +199,9 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// Fixed per-instance memory for the engine struct and its pre-allocated voice pool.
+    pub const CONTEXT_BYTES: usize = core::mem::size_of::<Self>() + VOICES * core::mem::size_of::<Voice>();
+
     /// Prepares every pipe for a sample rate. `samples` is the audio of [`Organ::samples`], in that order.
     pub fn new(organ: Arc<Organ>, samples: Vec<SampleView>, rate: f32) -> Result<Self, String> {
         if !(8000.0..=768_000.0).contains(&rate) {
