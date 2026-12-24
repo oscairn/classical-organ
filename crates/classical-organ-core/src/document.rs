@@ -188,6 +188,7 @@ pub struct Enclosure {
 
 #[derive(Clone, Debug)]
 pub struct Division {
+    pub id: String,
     pub name: String,
     /// From 0.
     pub channel: u8,
@@ -709,7 +710,8 @@ impl Organ {
             if !(1..=16).contains(&x.channel) || divisions.iter().any(|y: &Division| y.channel == x.channel - 1) {
                 return Err(format!("division '{}': channel {} is not its own, 1 to 16", x.id, x.channel));
             }
-            divisions.push(Division { name: text("a division's name", &x.name)?, channel: x.channel - 1 });
+            let name = text("a division's name", &x.name)?;
+            divisions.push(Division { id: x.id.clone(), name, channel: x.channel - 1 });
         }
         let mut ranks = Vec::with_capacity(d.ranks.len());
         for r in d.ranks {

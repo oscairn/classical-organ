@@ -10,6 +10,8 @@ pub const VOLUME: u32 = 0;
 pub const TUNING: u32 = 1;
 pub const CRESCENDO: u32 = 2;
 pub const TUTTI: u32 = 3;
+pub const BASS_COUPLER: u32 = 4;
+pub const MELODY_COUPLER: u32 = 5;
 pub const FLEXIBILITY: u32 = 10;
 pub const INSTABILITY: u32 = 11;
 pub const CHIFF: u32 = 12;
@@ -94,11 +96,13 @@ const fn percent(id: u32, name: &'static str, module: &'static str, max: f64, de
     Param::new(id, name, 0.0, max, default).module(module).unit("%").widget(OSCAIRN_WIDGET_KNOB)
 }
 
-const GLOBALS: [Param; 9] = [
+const GLOBALS: [Param; 11] = [
     Param::new(VOLUME, "Volume", -60.0, 12.0, 0.0).module("Main").unit("dB").widget(OSCAIRN_WIDGET_KNOB),
     Param::new(TUNING, "Tuning", 390.0, 470.0, 440.0).module("Main").unit("Hz").widget(OSCAIRN_WIDGET_KNOB),
     percent(CRESCENDO, "Crescendo", "Main", 100.0, 0.0).widget(OSCAIRN_WIDGET_SLIDER).priority(2),
     switch(TUTTI, "Tutti", "Main", false),
+    switch(BASS_COUPLER, "Bass Coupler", "Main", false),
+    switch(MELODY_COUPLER, "Melody Coupler", "Main", false),
     percent(FLEXIBILITY, "Wind Flexibility", "Wind", 200.0, 100.0),
     percent(INSTABILITY, "Pipe Instability", "Wind", 200.0, 100.0),
     percent(CHIFF, "Chiff", "Wind", 200.0, 100.0),
@@ -153,6 +157,8 @@ pub fn apply(c: &mut Controls, id: u32, value: f64) {
         TUNING => c.tuning = value as f32,
         CRESCENDO => c.crescendo = part,
         TUTTI => c.tutti = on,
+        BASS_COUPLER => c.bass_coupler = on,
+        MELODY_COUPLER => c.melody_coupler = on,
         FLEXIBILITY => c.flexibility = part,
         INSTABILITY => c.instability = part,
         CHIFF => c.chiff = part,

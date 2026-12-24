@@ -53,7 +53,7 @@ is permanent: saved sounds name the model by it.
 | --- | --- | --- |
 | `chests` | 32 | `id`; `capacity`, the air it stores, and `supply`, the air that comes in, both in pipes for one unit of pressure; `enclosure`, the swell box it stands in, if any |
 | `enclosures` | 8 | `id`, `name`; `closed`: the box's `level` in dB with the shoe closed, and `shelf`, what is lost beyond it above `shelf_hz` |
-| `divisions` | 8 | `id`, `name`; `channel`, its MIDI channel, 1 to 16. A channel no division has plays the first |
+| `divisions` | 8 | `id`, `name`; `channel`, its MIDI channel, 1 to 16. A channel no division has plays the first. The [Bass and Melody Couplers](parameters.md) work between the ids `great`, `pedal` and `swell` |
 | `ranks` | 512 | [below](#ranks) |
 | `stops` | 512 | `slot`, `id`, `name`, `division`; `ranks`, 1 to 16 of `{"rank", "shift"}`, `shift` in semitones above the key |
 | `couplers` | 64 | `slot`, `id`, `name`; `from`, the division whose keys it takes, `to`, the one that sounds, and `shift` in semitones; or `"unison_off": true` in place of `to`: `from`'s own keys no longer sound it |

@@ -42,6 +42,10 @@ pub struct Controls {
     /// 0 to 1 over the organ's steps.
     pub crescendo: f32,
     pub tutti: bool,
+    /// The lowest key held on the division `great` plays `pedal` too.
+    pub bass_coupler: bool,
+    /// The highest key held on the division `great` plays `swell` too.
+    pub melody_coupler: bool,
     pub volume_db: f32,
     /// The A above middle C, Hz.
     pub tuning: f32,
@@ -62,6 +66,8 @@ impl Default for Controls {
             shoes: [1.0; ENCLOSURES],
             crescendo: 0.0,
             tutti: false,
+            bass_coupler: false,
+            melody_coupler: false,
             volume_db: 0.0,
             tuning: 440.0,
             flexibility: 1.0,
@@ -194,7 +200,7 @@ pub struct Engine {
     wanted: Vec<u128>,
     /// Those asked for that `limit` leaves out.
     spared: Vec<u128>,
-    resolved: (Registration, [u128; 16]),
+    resolved: (Registration, [u128; 16], [bool; 2]),
     voices: Vec<Voice>,
     active: usize,
     /// Every voice below this one is on.
@@ -422,7 +428,9 @@ impl Engine {
     /// between a key's end and its next start at one sample, or the pipe sounds on.
     pub fn follow(&mut self) -> Registration {
         let registration = self.registration();
-        if self.cut || self.over || (registration, self.held) != self.resolved {
+        let asked = (registration, self.held, [self.controls.bass_coupler, self.controls.melody_coupler]);
+        if self.cut || self.over || asked != self.resolved {
+            self.resolved = asked;
             self.resolve(registration);
         }
         registration
@@ -461,7 +469,6 @@ impl Engine {
 
     /// The pipes for what is held and drawn; starts and ends the ones that differ.
     fn resolve(&mut self, registration: Registration) {
-        self.resolved = (registration, self.held);
         let organ = self.organ.clone();
         let mut held = [0u128; DIVISIONS];
         for (channel, keys) in self.held.iter().enumerate() {
@@ -478,6 +485,17 @@ impl Engine {
         for c in organ.couplers.iter().filter(|c| drawn(c.slot)) {
             if let Some(to) = c.to {
                 keys[usize::from(to)] |= shift(held[usize::from(c.from)], c.shift);
+            }
+        }
+        let division = |id: &str| organ.divisions.iter().position(|d| d.id == id);
+        let great = division("great").map_or(0, |d| held[d]);
+        if great != 0 {
+            let bass = (self.controls.bass_coupler, "pedal", great.trailing_zeros());
+            let melody = (self.controls.melody_coupler, "swell", great.ilog2());
+            for (_, to, key) in [bass, melody].into_iter().filter(|c| c.0) {
+                if let Some(to) = division(to) {
+                    keys[to] |= 1 << key;
+                }
             }
         }
         self.wanted.fill(0);

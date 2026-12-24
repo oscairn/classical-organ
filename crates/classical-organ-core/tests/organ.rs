@@ -118,6 +118,85 @@ fn couplers_route_the_keys_held_and_only_those() {
     assert_eq!(sounding(&mut e, "gt-principal-8"), keys(&[50]));
 }
 
+/// The bass (or melody) coupler plays one key of the Great, the outermost, on `rank` of the other division. The keys go
+/// from the outermost in.
+fn follows_the_outermost_key(rank: &str, set: fn(&mut Engine, bool), [outer, middle, inner]: [u8; 3]) {
+    let mut e = built_in();
+    draw(&mut e, &["gt-principal-8", rank]);
+    let great = |e: &mut Engine| sounding(e, "gt-principal-8");
+    press(&mut e, GREAT, &[middle, inner]);
+    assert_eq!(sounding(&mut e, rank), 0, "off");
+    // drawn under held keys, then a key further out, and back in one by one
+    set(&mut e, true);
+    assert_eq!((sounding(&mut e, rank), great(&mut e)), (keys(&[middle]), keys(&[middle, inner])));
+    render(&mut e, 48000);
+    assert_eq!(e.active(), 3);
+    press(&mut e, GREAT, &[outer]);
+    assert_eq!(sounding(&mut e, rank), keys(&[outer]));
+    render(&mut e, 48000);
+    assert_eq!(e.active(), 4, "the pipe it left has died away");
+    lift(&mut e, GREAT, &[inner]);
+    assert_eq!(sounding(&mut e, rank), keys(&[outer]), "another key let go moves nothing");
+    lift(&mut e, GREAT, &[outer]);
+    assert_eq!(sounding(&mut e, rank), keys(&[middle]));
+    press(&mut e, GREAT, &[outer]);
+    assert_eq!(sounding(&mut e, rank), keys(&[outer]), "pressed again");
+    // off under held keys: its pipe alone ends
+    set(&mut e, false);
+    assert_eq!((sounding(&mut e, rank), great(&mut e)), (0, keys(&[outer, middle])));
+    render(&mut e, 48000);
+    assert_eq!(e.active(), 2);
+    // a single key, and none
+    e.held = [0; 16];
+    set(&mut e, true);
+    assert_eq!(sounding(&mut e, rank), 0);
+    press(&mut e, GREAT, &[inner]);
+    assert_eq!(sounding(&mut e, rank), keys(&[inner]));
+    lift(&mut e, GREAT, &[inner]);
+    render(&mut e, 96000);
+    assert_eq!(e.active(), 0);
+}
+
+#[test]
+fn the_bass_coupler_plays_the_greats_lowest_key_on_the_pedal() {
+    follows_the_outermost_key("pd-octave-8", |e, on| e.controls.bass_coupler = on, [40, 48, 60]);
+}
+
+#[test]
+fn the_melody_coupler_plays_the_greats_highest_key_on_the_swell() {
+    follows_the_outermost_key("sw-viola-8", |e, on| e.controls.melody_coupler = on, [79, 72, 60]);
+}
+
+#[test]
+fn the_bass_and_melody_couplers_join_the_other_keys_and_couplers() {
+    let mut e = built_in();
+    let ranks = ["gt-principal-8", "sw-viola-8", "pd-octave-8"];
+    let all = |e: &mut Engine| ranks.map(|r| sounding(e, r));
+    draw(&mut e, &["gt-principal-8", "sw-viola-8", "pd-octave-8", "gt-pd-8", "sw-sw-4"]);
+    (e.controls.bass_coupler, e.controls.melody_coupler) = (true, true);
+    // only the Great's keys count, and what they bring goes through no other coupler
+    press(&mut e, SWELL, &[50]);
+    press(&mut e, PEDAL, &[36]);
+    assert_eq!(all(&mut e), [keys(&[36]), keys(&[50, 62]), keys(&[36])]);
+    press(&mut e, GREAT, &[43, 60, 64]);
+    assert_eq!(all(&mut e), [keys(&[36, 43, 60, 64]), keys(&[50, 62, 64]), keys(&[36, 43])]);
+    // a pedal key the player holds too sounds on when the coupler leaves it
+    press(&mut e, PEDAL, &[43]);
+    lift(&mut e, GREAT, &[43]);
+    assert_eq!(all(&mut e)[2], keys(&[36, 43, 60]));
+    // past the Pedal's last pipe there is none, and no higher key takes its place
+    e.held = [0; 16];
+    press(&mut e, GREAT, &[72, 76]);
+    assert_eq!(all(&mut e), [keys(&[72, 76]), keys(&[76]), 0]);
+    // an organ without the divisions plays on without them
+    let mut other = Engine::new(Arc::new(big_organ()), vec![], RATE).unwrap();
+    other.controls.drawn.stops.set(0, true);
+    (other.controls.bass_coupler, other.controls.melody_coupler) = (true, true);
+    press(&mut other, 0, &[60]);
+    render(&mut other, 480);
+    assert_eq!(other.active(), 1);
+}
+
 #[test]
 fn a_pipe_two_ask_for_sounds_once_and_until_the_last_lets_go() {
     let mut e = built_in();
@@ -143,11 +222,13 @@ fn nothing_sticks_whatever_changes_under_the_keys() {
         (x >> 16) % n
     };
     for _ in 0..4000 {
-        match next(6) {
+        match next(8) {
             0 | 1 => press(&mut e, next(3) as usize, &[next(128) as u8]),
             2 => lift(&mut e, next(3) as usize, &[next(128) as u8]),
             3 => e.controls.drawn.stops.set(next(22) as usize, next(2) == 0),
             4 => e.controls.drawn.set_coupler(next(8) as usize, next(2) == 0),
+            5 => e.controls.bass_coupler = next(2) == 0,
+            6 => e.controls.melody_coupler = next(2) == 0,
             _ => e.controls.crescendo = next(16) as f32 / 15.0,
         }
         render(&mut e, next(200) as usize);
