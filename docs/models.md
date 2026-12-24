@@ -123,5 +123,5 @@ in-memory budget.
 
 - A model's samples are held in memory whole, at most 128 MiB of them.
 - A release joins its loop with a short crossfade, not matched in phase.
-- At most 384 pipes sound at once. Past that, the quietest that is dying away gives its place.
+- At most 1024 pipes sound at once. Past that, the quietest that is dying away gives its place.
 - Mixtures do not break back: a stop plays each of its ranks at one interval over the whole keyboard.
