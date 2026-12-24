@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Times the built-in organ on full Tutti at 48 kHz: a 10-note chord and pedal, then more keys until 512 and 1024 pipes
-//! sound, for blocks of 64 and 128 samples. Each case starts from silence and times every block of the first 100 ms
+//! Times the built-in organ on full Tutti at 48 kHz: one key, four keys, a 10-note chord and pedal, then more keys until
+//! 512 and 1024 pipes sound, for blocks of 64 and 128 samples. Each case starts from silence and times every block of the first 100 ms
 //! (the attack), the next second (held) and the 100 ms after the keys are let go (the release), the worst block of
 //! all beside. `cargo run --release --example tutti`
 use std::sync::Arc;
@@ -17,17 +17,24 @@ fn main() {
     println!("| case | block | pipes | attack us | held us | release us | worst block us | worst, % of block |");
     println!("|---|---|---|---|---|---|---|---|");
     for block in [64usize, 128] {
-        for (name, keys) in [("chord + pedal", 10), ("512 pipes", 29), ("1024 pipes", 61)] {
+        for (name, keys) in [("1 key", 1), ("4 keys", 4), ("chord + pedal", 10), ("512 pipes", 29), ("1024 pipes", 61)]
+        {
             e.silence();
             e.controls.tutti = true;
-            // the chord, then every key up from the bottom until there are `keys`
-            let mut manual: u128 = CHORD.iter().fold(0, |k, &key| k | 1 << key);
+            // fewer keys than the chord are from its middle, without pedal; else the chord, then every key up from the
+            // bottom until there are `keys`
+            let chord = if keys < CHORD.len() as u32 { &CHORD[4..4 + keys as usize] } else { &CHORD[..] };
+            let mut manual: u128 = chord.iter().fold(0, |k, &key| k | 1 << key);
             for key in 36..97 {
                 if manual.count_ones() < keys {
                     manual |= 1 << key;
                 }
             }
-            let pedal = if keys > 29 { (1u128 << 68) - (1 << 36) } else { 1 << 36 | 1 << 43 };
+            let pedal = match keys {
+                0..10 => 0,
+                10..=29 => 1 << 36 | 1 << 43,
+                _ => (1u128 << 68) - (1 << 36),
+            };
             let (mut l, mut r) = (vec![0.0; block], vec![0.0; block]);
             let second = (RATE as usize).div_ceil(block);
             let mut time = |e: &mut Engine| {
