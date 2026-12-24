@@ -180,12 +180,17 @@ pub struct Engine {
     pipes: Vec<u32>,
     /// By rank and key: when the pipe last ended its note.
     ended: Vec<u64>,
+    /// By rank and key: the voice it last started in, so that a full organ's keys let go do not each look through
+    /// every voice.
+    voice_of: Vec<u16>,
     /// The pipes asked for, by rank, and what that followed from.
     sounding: Vec<u128>,
     wanted: Vec<u128>,
     resolved: (Registration, [u128; 16]),
     voices: Vec<Voice>,
     active: usize,
+    /// Every voice below this one is on.
+    free: usize,
     chests: [ChestNow; CHESTS],
     tremulants: [TremulantNow; TREMULANTS],
     enclosures: [EnclosureNow; ENCLOSURES],
@@ -275,6 +280,7 @@ impl Engine {
             sampled,
             samples,
             ended: vec![0; pipes.len()],
+            voice_of: vec![0; pipes.len()],
             sounding: vec![0; ranks.len()],
             wanted: vec![0; ranks.len()],
             resolved: Default::default(),
@@ -282,6 +288,7 @@ impl Engine {
             pipes,
             voices: (0..VOICES as u32).map(idle).collect(),
             active: 0,
+            free: 0,
             chests: core::array::from_fn(|_| ChestNow { pressure: 1.0, wind: 1.0 }),
             tremulants: Default::default(),
             enclosures: core::array::from_fn(|i| {
@@ -351,6 +358,7 @@ impl Engine {
             (v.on, v.random) = (false, Random::new(i));
         }
         self.active = 0;
+        self.free = 0;
         self.now = START;
         self.ended.fill(0);
         self.sounding.fill(0);
@@ -467,7 +475,7 @@ impl Engine {
 
     fn start(&mut self, organ: &Organ, rank: usize, key: u8) {
         // a free voice, else the quietest of the releasing ones; with every pipe held, the new one stays silent
-        let free = self.voices.iter().position(|v| !v.on);
+        let free = self.voices[self.free..].iter().position(|v| !v.on).map(|v| v + self.free);
         let quietest = || {
             let ending = self.voices.iter().enumerate().filter(|(_, v)| !v.held);
             ending.min_by(|a, b| a.1.envelope.total_cmp(&b.1.envelope)).map(|(i, _)| i)
@@ -521,13 +529,19 @@ impl Engine {
         // a pipe that starts between two ticks starts on the wind there is
         let wind = self.chests[usize::from(voice.chest)].wind;
         voice.blown(wind, self.controls.tuning, self.controls.instability, &self.modeled);
+        if free.is_some() {
+            self.free = v + 1;
+        }
+        self.voice_of[place] = v as u16;
     }
 
     fn release(&mut self, rank: usize, key: u8) {
         let place = self.place(rank, key);
         self.ended[place] = self.now;
         let ours = |v: &&mut Voice| v.on && v.held && usize::from(v.rank) == rank && v.key == key;
-        let Some(voice) = self.voices.iter_mut().find(ours) else { return };
+        let last = &mut self.voices[usize::from(self.voice_of[place])];
+        // at most one voice holds a pipe: the one it last started in, or none if it found none free
+        let Some(voice) = Some(last).filter(ours) else { return };
         voice.held = false;
         voice.cut = self.cut;
         if let (Sound::Sampled(s), false) = (&mut voice.sound, self.cut) {
@@ -570,7 +584,7 @@ impl Engine {
             now.shelf_step = (shelf - now.shelf) / TICK as f32;
         }
         self.volume_step = (gain(c.volume_db) - self.volume) * self.shoe_step / TICK as f32;
-        for v in self.voices.iter_mut().filter(|v| v.on) {
+        for (i, v) in self.voices.iter_mut().enumerate().filter(|(_, v)| v.on) {
             if v.envelope < SILENCE && !v.held {
                 v.envelope = 0.0;
             }
@@ -596,6 +610,7 @@ impl Engine {
             if !going {
                 v.on = false;
                 self.active -= 1;
+                self.free = self.free.min(i);
                 continue;
             }
             v.blown(self.chests[usize::from(v.chest)].wind, c.tuning, c.instability, &self.modeled);
