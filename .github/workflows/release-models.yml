@@ -26,7 +26,8 @@ on:
         default: true
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # by model too: two makers dispatched from one branch must not cancel each other
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.model }}
   cancel-in-progress: true
 
 permissions:
