@@ -56,6 +56,11 @@ impl Notes {
         }
     }
 
+    /// Every note, those whose pipes die away included.
+    pub fn all(&self) -> impl Iterator<Item = &Note> {
+        self.active.iter().map(|a| &a.note)
+    }
+
     /// The keys held, by MIDI channel.
     pub fn held(&self) -> [u128; 16] {
         let mut held = [0; 16];

@@ -189,9 +189,11 @@ pub struct Engine {
     /// By rank: the level its wind gives its pipes, and the tick it is for. A rank's pipes are on one chest and blown
     /// alike, so a tick works it out once and not once a pipe.
     blows: Vec<(u64, f32)>,
-    /// The pipes asked for, by rank, and what that followed from.
+    /// The pipes asked for that `limit` lets sound, by rank, and what that followed from.
     sounding: Vec<u128>,
     wanted: Vec<u128>,
+    /// Those asked for that `limit` leaves out.
+    spared: Vec<u128>,
     resolved: (Registration, [u128; 16]),
     voices: Vec<Voice>,
     active: usize,
@@ -199,6 +201,10 @@ pub struct Engine {
     free: usize,
     /// Every voice from this one on is off: the loops over the voices stop here.
     top: usize,
+    /// The pipes it may keep, those it gave up and that fade not counted (`oscairn.voice-budget`).
+    limit: usize,
+    /// More pipes sound than a new `limit`.
+    over: bool,
     chests: [ChestNow; CHESTS],
     tremulants: [TremulantNow; TREMULANTS],
     enclosures: [EnclosureNow; ENCLOSURES],
@@ -293,6 +299,7 @@ impl Engine {
             blows: vec![(0, 1.0); ranks.len()],
             sounding: vec![0; ranks.len()],
             wanted: vec![0; ranks.len()],
+            spared: vec![0; ranks.len()],
             resolved: Default::default(),
             ranks,
             pipes,
@@ -300,6 +307,8 @@ impl Engine {
             active: 0,
             free: 0,
             top: 0,
+            limit: VOICES,
+            over: false,
             chests: core::array::from_fn(|_| ChestNow { pressure: 1.0, wind: 1.0 }),
             tremulants: Default::default(),
             enclosures: core::array::from_fn(|i| {
@@ -334,6 +343,17 @@ impl Engine {
     /// Pipes sounding, releases included.
     pub fn active(&self) -> usize {
         self.active
+    }
+    /// Keep at most `limit` pipes (0: as many as there are voices). Past it, the next [`Engine::follow`] fades the quietest
+    /// released pipes, then held keys' last ranks, each key as many. A key played or lifted later, not a higher limit,
+    /// brings those back.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = if limit == 0 { VOICES } else { limit.min(VOICES) };
+        self.over = self.pipes().count() > self.limit;
+    }
+    /// Each pipe's key and loudness (its envelope), but those cut short.
+    pub fn pipes(&self) -> impl Iterator<Item = (u8, f32)> + '_ {
+        self.voices[..self.top].iter().filter(|v| v.on && !v.cut).map(|v| (v.key, v.envelope))
     }
     /// The longest a pipe sounds past its key, in samples.
     pub fn tail(&self) -> u32 {
@@ -402,7 +422,7 @@ impl Engine {
     /// between a key's end and its next start at one sample, or the pipe sounds on.
     pub fn follow(&mut self) -> Registration {
         let registration = self.registration();
-        if self.cut || (registration, self.held) != self.resolved {
+        if self.cut || self.over || (registration, self.held) != self.resolved {
             self.resolve(registration);
         }
         registration
@@ -467,10 +487,14 @@ impl Engine {
                 self.wanted[rank] |= shift(keys[usize::from(stop.division)], up) & self.ranks[rank].keys;
             }
         }
+        self.over = false;
+        let asked = self.trim();
         // ends first: they free voices
         for rank in 0..self.wanted.len() {
-            each(self.sounding[rank] & !self.wanted[rank], |key| self.release(rank, key));
+            let spared = self.spared[rank];
+            each(self.sounding[rank] & !self.wanted[rank], |key| self.release(rank, key, spared >> key & 1 != 0));
         }
+        self.fade_released(self.limit - asked);
         for rank in 0..self.wanted.len() {
             each(self.wanted[rank] & !self.sounding[rank], |key| self.start(&organ, rank, key));
             self.sounding[rank] = self.wanted[rank];
@@ -480,6 +504,52 @@ impl Engine {
             self.voices[..self.top].iter_mut().for_each(|v| v.cut = true);
         }
         self.cut = false;
+    }
+
+    /// Moves the pipes wanted past `limit` to `spared`, and gives how many stay: each played key keeps its first ranks, as
+    /// many as any other, and what sounds beside the played keys (a mixture's upper pipes, an octave coupler's) goes first.
+    /// shortcut: a stop that only sounds other keys than the played ones goes first too, though it may be a key's only
+    /// one; follow each pipe's own key if organs built so meet low limits
+    fn trim(&mut self) -> usize {
+        self.spared.fill(0);
+        let asked = self.wanted.iter().map(|keys| keys.count_ones() as usize).sum::<usize>();
+        if asked <= self.limit {
+            return asked;
+        }
+        core::mem::swap(&mut self.wanted, &mut self.spared);
+        let mut room = self.limit;
+        let played = self.held.iter().fold(0, |all, keys| all | keys);
+        for of in [played, !played] {
+            while room > 0 && self.spared.iter().any(|keys| keys & of != 0) {
+                // one more rank of every key that has one
+                let mut had = !of;
+                for (wanted, spared) in self.wanted.iter_mut().zip(&mut self.spared) {
+                    let mut next = *spared & !had;
+                    while next.count_ones() as usize > room {
+                        next &= next - 1;
+                    }
+                    had |= next;
+                    room -= next.count_ones() as usize;
+                    (*wanted, *spared) = (*wanted | next, *spared & !next);
+                }
+            }
+        }
+        self.limit
+    }
+
+    /// Fades the quietest released pipes until at most `most` of them sound on.
+    fn fade_released(&mut self, most: usize) {
+        let mut released = [(0.0f32, 0u16); VOICES];
+        let mut count = 0;
+        for (i, v) in self.voices[..self.top].iter().enumerate().filter(|(_, v)| v.on && !v.held && !v.cut) {
+            released[count] = (v.envelope, i as u16);
+            count += 1;
+        }
+        if count > most {
+            let fade = count - most;
+            released[..count].select_nth_unstable_by(fade - 1, |a, b| a.0.total_cmp(&b.0));
+            released[..fade].iter().for_each(|&(_, i)| self.voices[usize::from(i)].cut = true);
+        }
     }
 
     fn place(&self, rank: usize, key: u8) -> usize {
@@ -550,7 +620,8 @@ impl Engine {
         self.voice_of[place] = v as u16;
     }
 
-    fn release(&mut self, rank: usize, key: u8) {
+    /// The key's end of a pipe, or its fade if the limit `spared` it.
+    fn release(&mut self, rank: usize, key: u8, spared: bool) {
         let place = self.place(rank, key);
         self.ended[place] = self.now;
         let ours = |v: &&mut Voice| v.on && v.held && usize::from(v.rank) == rank && v.key == key;
@@ -558,8 +629,8 @@ impl Engine {
         // at most one voice holds a pipe: the one it last started in, or none if it found none free
         let Some(voice) = Some(last).filter(ours) else { return };
         voice.held = false;
-        voice.cut = self.cut;
-        if let (Sound::Sampled(s), false) = (&mut voice.sound, self.cut) {
+        voice.cut = self.cut || spared;
+        if let (Sound::Sampled(s), false) = (&mut voice.sound, voice.cut) {
             s.tail = self.sampled[s.pipe as usize].release(self.now - voice.started).map(Play::release);
         }
     }
