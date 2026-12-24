@@ -329,6 +329,31 @@ fn saved_test_states_open_and_sound() {
 }
 
 #[test]
+fn instances_of_one_organ_report_its_shared_pipes_once() {
+    use oscairn_plugin::sys::{oscairn_memory, oscairn_plugin_memory, OSCAIRN_EXT_MEMORY};
+    // a rate of this test's own: the tests of a process share the pipes too
+    let shared = |p: &oscairn_plugin::testing::Harness| {
+        // SAFETY: the extension's own table type.
+        let table = unsafe { p.extension::<oscairn_plugin_memory>(OSCAIRN_EXT_MEMORY) }.unwrap();
+        let mut out = oscairn_memory::default();
+        // SAFETY: the plugin's function and our structure, on this (the main) thread.
+        assert!(unsafe { table.estimate.unwrap()(p.plugin(), 31_000.0, 256, &mut out) });
+        assert!(out.context_bytes > 0);
+        out.shared_bytes as usize
+    };
+    let (a, b) = (plugin(), plugin());
+    let most = shared(&a);
+    let made = classical_organ_core::Prepared::of(&Organ::built_in().into(), 31_000.0);
+    assert!(made.bytes() <= most, "{} made, {most} estimated", made.bytes());
+    assert_eq!([shared(&a), shared(&b), shared(&a)], [made.bytes(), 0, made.bytes()]);
+    // with the first gone, or on another organ, the second reports them
+    choose(&a, Some(&item("memory", &sha('a'), &other_organ().replace("\"footage\": 8,", "\"footage\": 7,")))).unwrap();
+    assert_eq!(shared(&b), made.bytes());
+    drop(a);
+    assert_eq!(shared(&b), made.bytes());
+}
+
+#[test]
 #[ignore = "regenerates tests/states/0.1.0/*.state"]
 fn generate_0_1_0_states() {
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/states/0.1.0");

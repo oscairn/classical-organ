@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use classical_organ_core::document::{BUILT_IN_ID, FORMAT, MAX_BYTES, VERSION};
-use classical_organ_core::pipe::{PAST, WAVE};
-use classical_organ_core::{Engine, Organ};
+use classical_organ_core::pipe::{Pipe, PAST, WAVE};
+use classical_organ_core::{Engine, Organ, Prepared};
 use oscairn_plugin::sys::oscairn_item;
 use oscairn_sample_io::pack::Decoder;
 use oscairn_sample_playback::SampleView;
@@ -107,11 +107,19 @@ pub struct Model {
     /// and the state goes on naming the item, so that saving again loses nothing.
     pub item: Option<Item>,
     pub missing: bool,
+    /// Lives as long as the instance has the model: whose memory the shared pipes count as.
+    holder: Arc<()>,
 }
 
 impl Model {
     pub fn built_in() -> Self {
-        Self { organ: Arc::new(Organ::built_in()), samples: Vec::new(), item: None, missing: false }
+        Self {
+            organ: Arc::new(Organ::built_in()),
+            samples: Vec::new(),
+            item: None,
+            missing: false,
+            holder: Arc::default(),
+        }
     }
     pub fn missing(item: Item) -> Self {
         Self { item: Some(item), missing: true, ..Self::built_in() }
@@ -123,16 +131,25 @@ impl Model {
             return Err(format!("{}: its id is {}, not {}", listed.path.display(), organ.id, listed.item.id));
         }
         let samples = samples(&organ, host)?;
-        Ok(Self { organ: Arc::new(organ), samples, item: Some(listed.item.clone()), missing: false })
+        Ok(Self {
+            organ: Arc::new(organ),
+            samples,
+            item: Some(listed.item.clone()),
+            missing: false,
+            holder: Arc::default(),
+        })
     }
     pub fn engine(&self, rate: f32) -> Result<Engine, String> {
         Engine::new(self.organ.clone(), self.samples.clone(), rate)
     }
-    /// Bytes of its modeled pipes' waves and of its samples.
-    pub fn bytes(&self) -> (u64, u64) {
+    /// Bytes of its modeled pipes at `rate` and of its samples. Instances that play the same organ share its pipes, and
+    /// one of them reports them.
+    pub fn bytes(&self, rate: f32) -> (u64, u64) {
         let samples = self.samples.iter().flat_map(SampleView::buffers).map(|b| b.len() as u64 * 2).sum();
-        // at most: a pipe's waves are as short as its harmonics allow
-        ((self.organ.modeled_pipes() * 2 * (WAVE + PAST) * 2) as u64, samples)
+        let pipes = Prepared::existing(&self.organ, rate).map(|shared| shared.charge(&self.holder));
+        // not made yet, at most: a pipe's waves are as short as its harmonics allow
+        let most = || self.organ.modeled_pipes() * (2 * (WAVE + PAST) * 2 + size_of::<Pipe>());
+        (pipes.unwrap_or_else(most) as u64, samples)
     }
 }
 

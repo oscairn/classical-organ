@@ -15,6 +15,7 @@ use oscairn_sample_playback::SampleView;
 use crate::document::{Organ, Source, Wind};
 use crate::lanes::{columns, fetch, turn, Floats, Words, LANES};
 use crate::pipe::{self, PAST};
+use crate::prepared::Prepared;
 use crate::sampled::{self, Play};
 use crate::{approach, bend, gain, Random, Registration, CHESTS, DIVISIONS, ENCLOSURES, TREMULANTS};
 
@@ -174,8 +175,7 @@ pub struct Engine {
     rate: f32,
     now: u64,
     until_tick: usize,
-    waves: Vec<i16>,
-    modeled: Vec<pipe::Pipe>,
+    modeled: Arc<Prepared>,
     sampled: Vec<sampled::Pipe>,
     samples: Vec<SampleView>,
     ranks: Vec<RankAt>,
@@ -221,21 +221,19 @@ impl Engine {
             return Err(format!("a sample rate of {rate} Hz"));
         }
         let names = organ.samples();
-        let sine = pipe::sine();
-        let mut waves = Vec::new();
-        let (mut modeled, mut sampled) = (Vec::with_capacity(organ.modeled_pipes()), Vec::new());
+        let modeled = Prepared::of(&organ, rate);
+        let (mut next, mut sampled) = (0u32, Vec::new());
         let (mut ranks, mut pipes) = (Vec::with_capacity(organ.ranks.len()), Vec::new());
         let mut tail = 0.0f32;
-        for (r, rank) in organ.ranks.iter().enumerate() {
+        for rank in &organ.ranks {
             let first = pipes.len();
             pipes.resize(first + usize::from(rank.high - rank.low) + 1, NO_PIPE);
             let mut keys = 0u128;
             match &rank.source {
                 Source::Modeled(voicing) => {
                     for key in rank.low..=rank.high {
-                        let seed = (r as u32) << 8 | u32::from(key);
-                        pipes[first + usize::from(key - rank.low)] = modeled.len() as u32;
-                        modeled.push(pipe::prepare(rank, voicing, key, seed, &sine, rate, &mut waves));
+                        pipes[first + usize::from(key - rank.low)] = next;
+                        next += 1;
                         keys |= 1 << key;
                         tail = tail.max(voicing.release.at(f32::from(key)) * 0.002 * rate);
                     }
@@ -257,7 +255,6 @@ impl Engine {
             }
             ranks.push(RankAt { keys, first: first as u32, low: rank.low });
         }
-        waves.shrink_to_fit();
         let ticks = rate / TICK as f32;
         let idle = |i| Voice {
             on: false,
@@ -284,7 +281,6 @@ impl Engine {
             rate,
             now: START,
             until_tick: 0,
-            waves,
             modeled,
             sampled,
             samples,
@@ -339,10 +335,14 @@ impl Engine {
     pub fn tail(&self) -> u32 {
         self.tail
     }
-    /// Bytes of its modeled waves and of its samples.
+    /// Its modeled pipes, which other engines may play too.
+    pub fn prepared(&self) -> &Arc<Prepared> {
+        &self.modeled
+    }
+    /// Bytes of its modeled pipes and of its samples.
     pub fn bytes(&self) -> (usize, usize) {
         let samples = self.samples.iter().flat_map(|s| s.buffers()).map(|b| b.len() * 2).sum();
-        (self.waves.len() * 2, samples)
+        (self.modeled.bytes(), samples)
     }
     /// What sounds for the crescendo and Tutti beside what is drawn, joined with it.
     pub fn registration(&self) -> Registration {
@@ -501,7 +501,7 @@ impl Engine {
         let voice = &mut self.voices[v];
         let sound = match spec.source {
             Source::Modeled(_) => {
-                let p = &self.modeled[pipe as usize];
+                let p = &self.modeled.pipes[pipe as usize];
                 // pipes of one key start nearly together: started anywhere, two stops could cancel for seconds
                 let phase = (voice.random.next() * 0.17 * 4_294_967_296.0) as i32 as u32;
                 // a reed's tongue sounds almost whole at once; a flue pipe builds its sound up
@@ -517,7 +517,7 @@ impl Engine {
             }
         };
         let own = match &sound {
-            Sound::Modeled(m) => self.modeled[m.pipe as usize].level * PIPE_LEVEL,
+            Sound::Modeled(m) => self.modeled.pipes[m.pipe as usize].level * PIPE_LEVEL,
             Sound::Sampled(s) => self.sampled[s.pipe as usize].level,
         };
         let level = gain(spec.level) * own;
@@ -542,7 +542,7 @@ impl Engine {
         // a pipe that starts between two ticks starts on the wind there is
         let wind = self.chests[usize::from(voice.chest)].wind;
         let blow = gain((wind - 1.0) * voice.wind.level);
-        voice.blown(wind, self.controls.tuning, self.controls.instability, &self.modeled, blow);
+        voice.blown(wind, self.controls.tuning, self.controls.instability, &self.modeled.pipes, blow);
         if free.is_some() {
             self.free = v + 1;
         }
@@ -613,7 +613,7 @@ impl Engine {
                         m.chiff = 0.0;
                     }
                     // a slow random walk that stays within a rank's `drift` cents or so
-                    let drift = self.modeled[m.pipe as usize].drift;
+                    let drift = self.modeled.pipes[m.pipe as usize].drift;
                     m.drift += 0.05 * drift * v.random.next() - 0.001 * m.drift;
                     v.held || v.envelope > 0.0
                 }
@@ -636,7 +636,7 @@ impl Engine {
                     *blow
                 }
             };
-            v.blown(wind, c.tuning, c.instability, &self.modeled, blow);
+            v.blown(wind, c.tuning, c.instability, &self.modeled.pipes, blow);
         }
         while self.top > 0 && !self.voices[self.top - 1].on {
             self.top -= 1;
@@ -659,7 +659,7 @@ impl Engine {
             used[bus] = true;
             match &mut v.sound {
                 Sound::Modeled(m) => {
-                    let p = &self.modeled[m.pipe as usize];
+                    let p = &self.modeled.pipes[m.pipe as usize];
                     let steady = v.held && m.spoken == 1.0 && v.envelope == 1.0 && m.chiff == 0.0;
                     let kind = usize::from(steady) * 2 + usize::from(p.breath > 0.0 || m.chiff > 0.0);
                     let (group, count) = &mut waiting[kind];
@@ -734,7 +734,7 @@ impl Engine {
             Sound::Modeled(m) => m,
             Sound::Sampled(_) => unreachable!(),
         });
-        let pipes = sounds.map(|m| &self.modeled[m.pipe as usize]);
+        let pipes = sounds.map(|m| &self.modeled.pipes[m.pipe as usize]);
         // four values of each pipe at a time: read as a row, turned to a lane each
         #[inline(always)]
         fn rows(f: impl Fn(usize) -> [f32; 4]) -> [Floats; 4] {
@@ -757,7 +757,7 @@ impl Engine {
             [p.band, p.breath, p.chiff_decay, p.scale]
         });
         let mut l = Lanes {
-            waves: &self.waves,
+            waves: &self.modeled.waves,
             wave: lanes(|k| pipes[k].wave as usize),
             bits: lanes(|k| pipes[k].bits),
             scale,

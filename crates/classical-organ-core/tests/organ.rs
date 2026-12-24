@@ -503,6 +503,36 @@ fn the_documents_example_is_an_organ() {
 }
 
 #[test]
+fn engines_of_one_organ_and_rate_share_their_pipes_and_sound_the_same() {
+    let (mut a, mut b) = (built_in(), built_in());
+    assert!(Arc::ptr_eq(a.prepared(), b.prepared()));
+    let other_rate = Engine::new(Arc::new(Organ::built_in()), vec![], 44100.0).unwrap();
+    assert!(!Arc::ptr_eq(a.prepared(), other_rate.prepared()));
+    // the same id, another voicing
+    let mut edited = Organ::built_in();
+    edited.ranks[0].footage = 4.0;
+    let edited = Engine::new(Arc::new(edited), vec![], RATE).unwrap();
+    assert!(!Arc::ptr_eq(a.prepared(), edited.prepared()));
+    let play = |e: &mut Engine| {
+        e.controls.tutti = true;
+        press(e, GREAT, &[48, 60, 64, 67]);
+        let mut sound = render(e, 24000);
+        lift(e, GREAT, &[48, 60, 64, 67]);
+        let end = render(e, 12000);
+        sound.0.extend(end.0);
+        sound.1.extend(end.1);
+        sound
+    };
+    let first = play(&mut a);
+    assert!(peak(&first.0) > 0.01);
+    assert_eq!(first, play(&mut b));
+    // pipes no engine plays now are kept for the next one
+    let kept = Arc::downgrade(a.prepared());
+    drop((a, b));
+    assert!(Arc::ptr_eq(&kept.upgrade().unwrap(), built_in().prepared()));
+}
+
+#[test]
 fn the_built_in_organs_waves_fit_in_little_memory() {
     // 16-bit and as short as each pipe's harmonics allow: about a ninth of two 1027-frame float waves a pipe
     let e = built_in();

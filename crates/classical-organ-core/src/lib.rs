@@ -4,6 +4,7 @@
 //! - [`document`]: a model document (`model.json`), read and checked into an [`Organ`].
 //! - [`registration`]: which stops, couplers and tremulants are drawn, as bit sets.
 //! - [`pipe`]: modeled pipes, their waves summed when an organ is prepared.
+//! - [`prepared`]: an organ's modeled pipes at one rate, shared by the engines that play them.
 //! - [`sampled`]: sampled pipes: attacks, several loops, releases by hold time.
 //! - [`engine`]: keys to pipes, pipes to sound: couplers, wind, tremulants, enclosures.
 //!
@@ -20,6 +21,7 @@ pub mod document;
 pub mod engine;
 mod lanes;
 pub mod pipe;
+pub mod prepared;
 pub mod registration;
 pub mod sampled;
 
@@ -27,6 +29,7 @@ use oscairn_sample_playback::math::Real;
 
 pub use document::Organ;
 pub use engine::{Controls, Engine};
+pub use prepared::Prepared;
 pub use registration::{Registration, StopSet};
 
 /// Stop slots, an organ's most stops. A plugin's parameter ids follow the slots, so this never shrinks.
