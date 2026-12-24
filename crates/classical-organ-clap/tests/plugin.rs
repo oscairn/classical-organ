@@ -354,3 +354,32 @@ fn generate_0_1_0_states() {
         std::fs::write(out.join(name), bytes).unwrap();
     }
 }
+
+#[test]
+fn the_voice_budget_reports_each_notes_pipes_and_keeps_them_within_its_limit() {
+    use oscairn_plugin::sys::{oscairn_plugin_voice_budget, oscairn_voice_budget_note, OSCAIRN_EXT_VOICE_BUDGET};
+    let mut p = plugin();
+    // SAFETY: the extension's own table type.
+    let budget = *unsafe { p.extension::<oscairn_plugin_voice_budget>(OSCAIRN_EXT_VOICE_BUDGET) }.unwrap();
+    let report = |p: &oscairn_plugin::testing::Harness| {
+        let (mut cost, mut notes) = (0.0, [oscairn_voice_budget_note::default(); 8]);
+        // SAFETY: the plugin's calls, between blocks on this thread.
+        let (n, m) = unsafe {
+            (
+                budget.active_voices.unwrap()(p.plugin(), &mut cost),
+                budget.notes.unwrap()(p.plugin(), notes.as_mut_ptr(), 8),
+            )
+        };
+        (n, notes[..m as usize].to_vec())
+    };
+    play(&mut p, 4800, &[on(1, 60), on(2, 64), on(3, 67)]);
+    let (pipes, notes) = report(&p);
+    assert_eq!(notes.iter().map(|n| (n.note_id, n.key)).collect::<Vec<_>>(), [(1, 60), (2, 64), (3, 67)]);
+    assert!(notes.iter().all(|n| n.voices > 0 && n.loudness > 0.5), "{notes:?}");
+    assert_eq!(pipes, notes.iter().map(|n| n.voices).sum::<u32>());
+    // SAFETY: as above.
+    unsafe { budget.set_limits.unwrap()(p.plugin(), 2, std::ptr::null(), 0) };
+    play(&mut p, 4800, &[]);
+    let (pipes, notes) = report(&p);
+    assert!(pipes <= 2 && notes.iter().map(|n| n.voices).sum::<u32>() <= 2, "{pipes}: {notes:?}");
+}
