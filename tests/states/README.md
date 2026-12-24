@@ -1,0 +1,24 @@
+# Saved test states
+
+Saved states of Oscairn Classical Organ (plugin id `org.oscairn.classical-organ`), one folder per
+published version, each written by that version's CLAP `state.save` implementation. `cargo test`
+loads every `.state` file under `tests/states/` through the plugin's CLAP entry points
+(`saved_test_states_open_and_sound`): each must open cleanly, round-trip through `state.save`, and
+render finite, non-silent audio. The `oscairn/packages` `state-check` job plays these same files
+against published builds.
+
+## Versions covered
+
+- `0.1.0`: initial release (built-in modeled Oscairn classical organ; `oscairn-plugin` CLAP state).
+
+## The files
+
+- `default-oscairn.state`: fresh instance at defaults (built-in Oscairn organ).
+- `full-great-coupled.state`: Great stops 1-3 drawn with Swell-to-Great coupler engaged.
+- `swell-tremulant.state`: Swell Stopped Flute 8' coupled to Great with Swell Tremulant on and shoe at 70%.
+
+## Regenerating 0.1.0 states
+
+```sh
+cargo test --test plugin generate_0_1_0_states -- --ignored
+```
