@@ -8,7 +8,7 @@ use classical_organ_core::{Engine, Organ};
 use oscairn_plugin::clap_sys::ext::log::{CLAP_LOG_ERROR, CLAP_LOG_WARNING};
 use oscairn_plugin::clap_sys::plugin_features;
 use oscairn_plugin::{Asset, AudioPort, Block, Descriptor, Event, Host, Memory, Note, NotePort, Param, Params};
-use oscairn_plugin::{Plugin, Status};
+use oscairn_plugin::{Plugin, Status, VoiceContext, VoiceNote};
 use serde_json::{json, Value};
 
 use crate::model::{resolve, Item, Model, Resolved};
@@ -31,6 +31,8 @@ pub struct ClassicalOrgan {
     /// The last model's, while its pipes die away.
     outgoing: Option<Box<Engine>>,
     notes: Notes,
+    /// The pipes the host's voice budget lets it keep (0: no limit).
+    voice_limit: usize,
 }
 
 impl ClassicalOrgan {
@@ -43,6 +45,7 @@ impl ClassicalOrgan {
         params::apply_all(&mut engine.controls, params);
         engine.silence(); // shoes and volume start where they are, not on their way there
         engine.held = self.notes.held();
+        engine.set_limit(self.voice_limit);
         if let Some(mut old) = self.engine.replace(engine) {
             (old.held, old.cut) = ([0; 16], true);
             old.follow();
@@ -108,11 +111,12 @@ impl Plugin for ClassicalOrgan {
     const NOTE_INPUTS: &'static [NotePort] = &[NotePort::CLAP_AND_MIDI];
     const DECLARES_MEMORY: bool = true;
     const LISTS_ASSETS: bool = true;
+    const VOICE_BUDGET: bool = true;
 
     fn new(_host: Host) -> Self {
         let shared = Arc::new(Shared::new());
         MADE.set(Some(shared.clone()));
-        Self { shared, engine: None, outgoing: None, notes: Notes::new() }
+        Self { shared, engine: None, outgoing: None, notes: Notes::new(), voice_limit: 0 }
     }
 
     fn accepts_rate(rate: f64) -> bool {
@@ -281,5 +285,43 @@ impl Plugin for ClassicalOrgan {
         for id in main.model.organ.samples() {
             add(format!("sample:{id}"), id);
         }
+    }
+
+    fn set_voice_limits(&mut self, limit: u32, contexts: &[VoiceContext]) {
+        // one sound: the smallest limit given, 0 being none
+        let given = contexts.iter().map(|c| c.limit).chain([limit]).filter(|&l| l > 0);
+        self.voice_limit = given.min().unwrap_or(0) as usize;
+        if let Some(engine) = &mut self.engine {
+            engine.set_limit(self.voice_limit);
+        }
+    }
+
+    fn active_voices(&self) -> (u32, f64) {
+        let engines = [&self.engine, &self.outgoing].into_iter().flatten();
+        (engines.map(|e| e.active()).sum::<usize>() as u32, 0.0)
+    }
+
+    fn voice_notes(&self, out: &mut [VoiceNote]) -> usize {
+        // a note's pipes are those on its key: a coupler sounds the same key on another division's ranks
+        // shortcut: an octave coupler's or an extended rank's pipes on another key count for that key's note, if any
+        let mut keys = [(0u32, 0.0f32); 128];
+        for (key, loudness) in [&self.engine, &self.outgoing].into_iter().flatten().flat_map(|e| e.pipes()) {
+            let k = &mut keys[usize::from(key) & 127];
+            *k = (k.0 + 1, k.1.max(loudness));
+        }
+        let mut n = 0;
+        let sounding = self.notes.all().map(|note| (note, keys[note.key as usize & 127])).filter(|(_, k)| k.0 > 0);
+        for (slot, (note, (voices, loudness))) in out.iter_mut().zip(sounding) {
+            *slot = VoiceNote {
+                note_id: note.id,
+                port_index: note.port,
+                channel: note.channel,
+                key: note.key,
+                voices,
+                loudness,
+            };
+            n += 1;
+        }
+        n
     }
 }

@@ -508,3 +508,40 @@ fn the_built_in_organs_waves_fit_in_little_memory() {
     let e = built_in();
     assert!(e.bytes().0 < 1_200_000, "{} bytes", e.bytes().0);
 }
+
+#[test]
+fn a_voice_limit_keeps_every_key_sounding_and_gives_up_released_pipes_first() {
+    let kept = |e: &Engine| e.pipes().count();
+    let of = |e: &Engine, key: u8| e.pipes().filter(|p| p.0 == key).count();
+    let mut e = built_in();
+    e.controls.tutti = true;
+    e.set_limit(30);
+    press(&mut e, GREAT, &[60, 64, 67]);
+    render(&mut e, 4800);
+    assert_eq!([60, 64, 67].map(|k| of(&e, k)), [10; 3], "each key as many pipes");
+    // a new key takes pipes of the held ones
+    press(&mut e, GREAT, &[72]);
+    render(&mut e, 4800);
+    assert!([60, 64, 67, 72].iter().all(|&k| (7..=8).contains(&of(&e, k))) && kept(&e) == 30, "a new key sounds");
+    // released pipes make room for new ones
+    lift(&mut e, GREAT, &[60, 64, 67, 72]);
+    render(&mut e, 64);
+    assert!(kept(&e) == 30 && e.pipes().all(|p| p.1 < 1.0), "they die away");
+    press(&mut e, GREAT, &[48]);
+    render(&mut e, 64);
+    let new = of(&e, 48);
+    assert!(new > 10 && kept(&e) <= 30, "{new} of the new key, {} in all", kept(&e));
+    // a lower limit fades pipes down to it, and they end
+    e.set_limit(5);
+    render(&mut e, 64);
+    assert_eq!((kept(&e), of(&e, 48)), (5, 5));
+    render(&mut e, 4800);
+    assert_eq!(e.active(), 5);
+    // with no limit, the next key brings all of them back
+    e.set_limit(0);
+    render(&mut e, 64);
+    assert_eq!(of(&e, 48), 5);
+    press(&mut e, GREAT, &[50]);
+    render(&mut e, 64);
+    assert!(of(&e, 48) == new && of(&e, 50) == new, "no limit");
+}
