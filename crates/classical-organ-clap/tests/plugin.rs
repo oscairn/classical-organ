@@ -16,7 +16,7 @@ const RESCAN: u32 = CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES;
 #[test]
 fn every_slot_has_a_parameter_of_its_own_and_the_table_starts_as_the_built_in_organ() {
     let ids: Vec<u32> = TABLE.iter().map(|p| p.id).collect();
-    let wanted = (0..4).chain(10..13).chain(20..22).chain(2200..2208).chain(2100..2116).chain(2000..2064);
+    let wanted = (0..6).chain(10..13).chain(20..22).chain(2200..2208).chain(2100..2116).chain(2000..2064);
     assert_eq!(ids, wanted.chain(1000..1512).collect::<Vec<_>>());
     let name = |id| TABLE.iter().find(|p| p.id == id).unwrap().name;
     assert_eq!(
@@ -83,6 +83,39 @@ fn stops_crescendo_and_shoe_reach_the_engine() {
     let open = peak(&play(&mut p, 48000, &[on(2, 60)]).0[24000..]);
     let closed = peak(&play(&mut p, 48000, &[set(params::SHOE, 0.0)]).0[24000..]);
     assert!(open > 0.001 && closed < open * 0.3, "{open} open, {closed} closed");
+}
+
+#[test]
+fn the_bass_and_melody_couplers_play_from_the_great_and_let_go() {
+    let set = |id, value| Send::Param { time: 0, id, value };
+    for (id, stop) in [(params::BASS_COUPLER, STOP + 18), (params::MELODY_COUPLER, STOP + 15)] {
+        let mut p = plugin();
+        let mut events: Vec<Send> = [0, 3, 8, 12, 17, 18].map(|i| set(STOP + i, 0.0)).to_vec();
+        events.extend([set(stop, 1.0), on(1, 48)]);
+        assert_eq!(peak(&play(&mut p, 24000, &events).0), 0.0, "{id}: off at first");
+        assert!(peak(&play(&mut p, 24000, &[set(id, 1.0)]).0[12000..]) > 0.001, "{id}");
+        let (sound, ended, _) = play(&mut p, 96000, &[set(id, 0.0)]);
+        assert_eq!((peak(&sound[90000..]), ended), (0.0, vec![]), "{id}: off under a held key");
+        play(&mut p, 24000, &[set(id, 1.0)]);
+        // saved with the sound
+        let mut q = plugin();
+        assert!(q.load(&p.save().unwrap()));
+        assert_eq!(value(&q, id), 1.0);
+        let (_, ended, status) = play(&mut p, 96000, &[off(1, 48)]);
+        assert_eq!((ended.len(), status), (1, CLAP_PROCESS_SLEEP), "{id}");
+    }
+}
+
+#[test]
+fn a_state_from_before_the_bass_and_melody_couplers_has_them_off() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/states/0.1.0");
+    for file in ["default-oscairn.state", "full-great-coupled.state", "swell-tremulant.state"] {
+        let couplers = [params::BASS_COUPLER, params::MELODY_COUPLER];
+        let mut p = plugin();
+        play(&mut p, BLOCK, &couplers.map(|id| Send::Param { time: 0, id, value: 1.0 }));
+        assert!(p.load(&std::fs::read(dir.join(file)).unwrap()));
+        assert_eq!(couplers.map(|id| value(&p, id)), [0.0, 0.0], "{file}");
+    }
 }
 
 #[test]

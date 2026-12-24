@@ -38,6 +38,8 @@ fn playing_allocates_nothing() {
         e.controls.drawn.stops.set(i * 5 % 22, i % 2 == 0);
         e.controls.drawn.set_coupler(i % 8, i % 5 == 0);
         e.controls.tutti = i % 97 > 90;
+        e.controls.bass_coupler = i % 11 > 4;
+        e.controls.melody_coupler = i % 13 > 6;
         e.controls.shoes[0] = (i % 100) as f32 / 100.0;
         if i == 2000 {
             e.silence();
