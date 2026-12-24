@@ -13,9 +13,12 @@
 #![no_std]
 
 extern crate alloc;
+#[cfg(test)]
+extern crate std;
 
 pub mod document;
 pub mod engine;
+mod lanes;
 pub mod pipe;
 pub mod registration;
 pub mod sampled;
@@ -44,6 +47,16 @@ pub(crate) fn ratio(cents: f32) -> f32 {
     Real::exp2(cents / 1200.0)
 }
 
+/// [`ratio`] to within 3e-7 of it, for the bends every pipe gets every tick: a cubic does for the few cents of wind, drift
+/// and tremulant.
+pub(crate) fn bend(cents: f32) -> f32 {
+    if cents.abs() > 60.0 {
+        return ratio(cents);
+    }
+    let x = cents * (core::f32::consts::LN_2 / 1200.0);
+    1.0 + x * (1.0 + x * (0.5 + x * (1.0 / 6.0)))
+}
+
 /// The share of the way a one-pole goes in one of `rate` steps a second, for a time constant of `ms`.
 pub(crate) fn approach(ms: f32, rate: f32) -> f32 {
     1.0 - Real::exp(-1000.0 / (ms.max(0.01) * rate))
@@ -70,5 +83,19 @@ impl Random {
     /// -1 to 1.
     pub fn next(&mut self) -> f32 {
         self.bits() as i32 as f32 * (1.0 / 2_147_483_648.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bend_is_its_ratio() {
+        for i in -7000..=7000 {
+            let cents = i as f32 * 0.01;
+            let off = (f64::from(bend(cents)) / f64::from(cents / 1200.0).exp2() - 1.0).abs();
+            assert!(off < 3e-7, "{cents} cents: {off}");
+        }
     }
 }

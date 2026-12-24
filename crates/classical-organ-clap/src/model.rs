@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use classical_organ_core::document::{BUILT_IN_ID, FORMAT, MAX_BYTES, VERSION};
-use classical_organ_core::pipe::STRIDE;
+use classical_organ_core::pipe::{PAST, WAVE};
 use classical_organ_core::{Engine, Organ};
 use oscairn_plugin::sys::oscairn_item;
 use oscairn_sample_io::pack::Decoder;
@@ -131,7 +131,8 @@ impl Model {
     /// Bytes of its modeled pipes' waves and of its samples.
     pub fn bytes(&self) -> (u64, u64) {
         let samples = self.samples.iter().flat_map(SampleView::buffers).map(|b| b.len() as u64 * 2).sum();
-        ((self.organ.modeled_pipes() * 2 * STRIDE * 4) as u64, samples)
+        // at most: a pipe's waves are as short as its harmonics allow
+        ((self.organ.modeled_pipes() * 2 * (WAVE + PAST) * 2) as u64, samples)
     }
 }
 

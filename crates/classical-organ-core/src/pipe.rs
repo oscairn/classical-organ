@@ -3,17 +3,25 @@
 //! organ is prepared: *speaking*, with its upper harmonics weak, and *steady*. What answers the player is computed live
 //! ([`crate::engine`]): the move from one wave to the other, the chiff, the wind and the drift. A sounding pipe costs the
 //! same for one harmonic or 64.
+//!
+//! The waves are 16-bit, and a pipe's are as short as its harmonics allow: a pipe reads a new frame of memory nearly
+//! every sample, so the fewer bytes a Tutti's pipes span, the more of them stay in the processor's cache.
 use alloc::vec::Vec;
+use core::ops::{Add, Mul, Sub};
 
 use oscairn_sample_playback::math::Real;
 
 use crate::document::{between, Kind, Rank, Voicing};
 use crate::{approach, gain, ratio, Random};
 
-/// Frames of a wave, a power of two.
+/// Frames of the longest wave, a power of two.
 pub const WAVE: usize = 1024;
-/// A wave and the three frames past its end that interpolation reads.
-pub const STRIDE: usize = WAVE + 3;
+/// The frames past a wave's end that interpolation reads.
+pub const PAST: usize = 3;
+/// Frames of the shortest wave.
+const SHORTEST: usize = 16;
+/// How far a wave's cubic may stray from its pipe's harmonics, as a share of their power: -100 dB.
+const STRAY: f32 = 1e-10;
 /// The most harmonics of a pipe.
 pub const HARMONICS: usize = 64;
 /// Harmonics stop at this share of the sample rate: below half of it by more than any tuning, wind and drift add.
@@ -22,8 +30,11 @@ const TOP: f32 = 0.44;
 /// One pipe, ready to play: its rates are for one sample of the engine's rate.
 #[derive(Clone, Debug)]
 pub struct Pipe {
-    /// Where its two waves start in the engine's waves: speaking, then steady.
+    /// Where its two waves start in the engine's waves: speaking, then steady, each `1 << bits` frames and [`PAST`].
     pub wave: u32,
+    pub bits: u32,
+    /// What a wave's frame of 1 is.
+    pub scale: f32,
     /// Cycles a sample, as a 32-bit fraction.
     pub step: f32,
     pub level: f32,
@@ -57,7 +68,7 @@ pub fn prepare(
     seed: u32,
     sine: &[f32],
     rate: f32,
-    waves: &mut Vec<f32>,
+    waves: &mut Vec<i16>,
 ) -> Pipe {
     let mut random = Random::new(seed);
     let k = f32::from(key);
@@ -85,26 +96,35 @@ pub fn prepare(
     }
     // every pipe as loud as its rank's level says, whatever its harmonics
     let scale = if power > 0.0 { Real::sqrt(2.0 / power) } else { 0.0 };
-    let wave = waves.len();
-    waves.resize(wave + 2 * STRIDE, 0.0);
-    let (speaking, steady) = waves[wave..].split_at_mut(STRIDE);
+    let (mut speaking, mut steady) = ([0.0f32; WAVE], [0.0f32; WAVE]);
     for (h, amp) in amps.iter().enumerate().filter(|(_, a)| a.1 > 0.0) {
         // phases that spread the harmonics' peaks over the cycle (Schroeder's), the same in both waves
         let mut at = WAVE * (h * (h + 1)) / (2 * HARMONICS);
-        for (a, b) in speaking[..WAVE].iter_mut().zip(&mut steady[..WAVE]) {
+        for (a, b) in speaking.iter_mut().zip(&mut steady) {
             let s = sine[at % WAVE] * scale;
             *a += amp.0 * s;
             *b += amp.1 * s;
             at += h + 1;
         }
     }
-    for w in [speaking, steady] {
-        w.copy_within(0..3, WAVE);
+    // a shorter wave is every so many frames of the whole one, the same values, from a frame earlier: the reads are a
+    // frame behind the phase, and a frame of a shorter wave is more of the cycle
+    let frames = frames(&amps);
+    let every = WAVE / frames;
+    let peak = speaking.iter().chain(&steady).fold(0.0f32, |m, x| m.max(x.abs()));
+    let one = if peak > 0.0 { 32767.0 / peak } else { 0.0 };
+    let wave = waves.len();
+    for w in [&speaking, &steady] {
+        let start = waves.len();
+        waves.extend((0..frames).map(|j| Real::round(w[(j * every + WAVE + 1 - every) % WAVE] * one) as i16));
+        waves.extend_from_within(start..start + PAST);
     }
     let speak_ms = voicing.speaking.ms.at(k);
     let chiff = voicing.chiff.as_ref();
     Pipe {
         wave: wave as u32,
+        bits: frames.trailing_zeros(),
+        scale: if peak > 0.0 { peak / 32767.0 } else { 0.0 },
         step: hz / rate * 4_294_967_296.0,
         level: gain(0.5 * varied * random.next()),
         reed: voicing.kind == Kind::Reed,
@@ -120,32 +140,38 @@ pub fn prepare(
     }
 }
 
+/// The fewest frames, a power of two, whose cubic strays from these harmonics (speaking, steady) by at most [`STRAY`]: at
+/// a frame and a half between two, the worst, a harmonic of `w` radians a frame strays by about 0.0234 w^4 of its own.
+fn frames(amps: &[(f32, f32); HARMONICS]) -> usize {
+    let power: f32 = amps.iter().map(|a| a.0 * a.0 + a.1 * a.1).sum();
+    let mut frames = SHORTEST;
+    while frames < WAVE {
+        let stray = |(h, a): (usize, &(f32, f32))| {
+            let w = core::f32::consts::TAU * (h + 1) as f32 / frames as f32;
+            let e = 0.0234 * (w * w) * (w * w);
+            (a.0 * a.0 + a.1 * a.1) * e * e
+        };
+        if amps.iter().enumerate().map(stray).sum::<f32>() <= STRAY * power {
+            break;
+        }
+        frames *= 2;
+    }
+    frames
+}
+
 /// One cycle of a sine, [`WAVE`] frames.
 pub fn sine() -> Vec<f32> {
     (0..WAVE).map(|i| Real::sin(core::f64::consts::TAU * i as f64 / WAVE as f64) as f32).collect()
 }
 
-/// The wave at `phase`, by a cubic through four frames.
-#[inline(always)]
-pub fn read(wave: &[f32; STRIDE], phase: u32) -> f32 {
-    let (i, f) = at(phase);
-    cubic([wave[i], wave[i + 1], wave[i + 2], wave[i + 3]], f)
-}
-
-/// Where [`read`] reads a wave at `phase`: the first of its four frames, and how far past the second it is.
-#[inline(always)]
-pub fn at(phase: u32) -> (usize, f32) {
-    const BITS: u32 = 32 - WAVE.trailing_zeros();
-    let f = (phase & ((1 << BITS) - 1)) as f32 * (1.0 / (1u32 << BITS) as f32);
-    // the first of the four is the frame at the phase: a constant shift of one frame, the same for every pipe
-    ((phase >> BITS) as usize, f)
-}
-
 /// Between the second and third of four values.
 #[inline(always)]
-pub fn cubic([a, b, c, d]: [f32; 4], f: f32) -> f32 {
-    let c1 = 0.5 * (c - a);
-    let c2 = a - 2.5 * b + 2.0 * c - 0.5 * d;
-    let c3 = 0.5 * (d - a) + 1.5 * (b - c);
+pub fn cubic<T>([a, b, c, d]: [T; 4], f: T) -> T
+where
+    T: Copy + Add<Output = T> + Sub<Output = T> + Mul<Output = T> + Mul<f32, Output = T>,
+{
+    let c1 = (c - a) * 0.5f32;
+    let c2 = a - b * 2.5f32 + c * 2.0f32 - d * 0.5f32;
+    let c3 = (d - a) * 0.5f32 + (b - c) * 1.5f32;
     ((c3 * f + c2) * f + c1) * f + b
 }
