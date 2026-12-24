@@ -7,6 +7,7 @@
 //! The waves are 16-bit, and a pipe's are as short as its harmonics allow: a pipe reads a new frame of memory nearly
 //! every sample, so the fewer bytes a Tutti's pipes span, the more of them stay in the processor's cache.
 use alloc::vec::Vec;
+use core::ops::{Add, Mul, Sub};
 
 use oscairn_sample_playback::math::Real;
 
@@ -163,28 +164,14 @@ pub fn sine() -> Vec<f32> {
     (0..WAVE).map(|i| Real::sin(core::f64::consts::TAU * i as f64 / WAVE as f64) as f32).collect()
 }
 
-/// A wave of `1 << bits` frames at `phase`, by a cubic through four frames; a frame of 1 is `scale`.
-#[inline(always)]
-pub fn read(wave: &[i16], bits: u32, scale: f32, phase: u32) -> f32 {
-    let (i, f) = at(phase, bits);
-    cubic([wave[i], wave[i + 1], wave[i + 2], wave[i + 3]].map(f32::from), f) * scale
-}
-
-/// Where [`read`] reads a wave of `1 << bits` frames at `phase`: the first of its four frames, and how far past the
-/// second it is.
-#[inline(always)]
-pub fn at(phase: u32, bits: u32) -> (usize, f32) {
-    // the phase's 24 bits below the frame: exact in a float
-    let f = ((phase << bits) >> 8) as f32 * (1.0 / (1u32 << 24) as f32);
-    // the first of the four is the frame at the phase: a constant shift of one frame, the same for every pipe
-    ((phase >> (32 - bits)) as usize, f)
-}
-
 /// Between the second and third of four values.
 #[inline(always)]
-pub fn cubic([a, b, c, d]: [f32; 4], f: f32) -> f32 {
-    let c1 = 0.5 * (c - a);
-    let c2 = a - 2.5 * b + 2.0 * c - 0.5 * d;
-    let c3 = 0.5 * (d - a) + 1.5 * (b - c);
+pub fn cubic<T>([a, b, c, d]: [T; 4], f: T) -> T
+where
+    T: Copy + Add<Output = T> + Sub<Output = T> + Mul<Output = T> + Mul<f32, Output = T>,
+{
+    let c1 = (c - a) * 0.5f32;
+    let c2 = a - b * 2.5f32 + c * 2.0f32 - d * 0.5f32;
+    let c3 = (d - a) * 0.5f32 + (b - c) * 1.5f32;
     ((c3 * f + c2) * f + c1) * f + b
 }

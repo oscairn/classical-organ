@@ -13,6 +13,7 @@ use oscairn_sample_playback::math::Real;
 use oscairn_sample_playback::SampleView;
 
 use crate::document::{Organ, Source, Wind};
+use crate::lanes::{columns, turn, Floats, Words, LANES};
 use crate::pipe::{self, PAST};
 use crate::sampled::{self, Play};
 use crate::{approach, gain, ratio, Random, Registration, CHESTS, DIVISIONS, ENCLOSURES, TREMULANTS};
@@ -154,6 +155,8 @@ struct EnclosureNow {
 }
 
 const BUSES: usize = ENCLOSURES + 1;
+/// By bus, then left and right.
+type Buses = [[[f32; TICK]; 2]; BUSES];
 /// The bus of pipes in no enclosure.
 const OPEN: u8 = ENCLOSURES as u8;
 
@@ -643,7 +646,7 @@ impl Engine {
     /// Up to [`TICK`] samples with the wind as it is.
     fn piece(&mut self, left: &mut [f32], right: &mut [f32]) {
         let n = left.len();
-        let mut buses = [[[0.0f32; 2]; TICK]; BUSES];
+        let mut buses: Buses = [[[0.0; TICK]; 2]; BUSES];
         let mut used = [false; BUSES];
         // modeled pipes of one kind, waiting to go through `modeled` together, in the voices' order
         let (mut group, mut count, mut kind) = ([0usize; LANES], 0, (false, false));
@@ -674,7 +677,7 @@ impl Engine {
                     }
                     let v = &mut self.voices[i];
                     let Sound::Sampled(s) = &mut v.sound else { unreachable!() };
-                    let out = &mut buses[bus][..n];
+                    let [left, right] = &mut buses[bus];
                     let p = &self.sampled[s.pipe as usize];
                     let ratio = v.pitch * p.tune / self.rate;
                     let mut both = [[0.0f32; 2]; TICK];
@@ -691,10 +694,10 @@ impl Engine {
                     if let Some(tail) = &mut s.tail {
                         tail.add(&self.samples, &[], &mut v.random, ratio, &mut both[..n], |i| 1.0 - fade[i]);
                     }
-                    for (out, x) in out.iter_mut().zip(&both) {
+                    for ((l, r), x) in left.iter_mut().zip(right).zip(&both[..n]) {
                         s.left -= if v.cut { s.left * self.cut_step } else { 0.0 };
-                        out[0] += x[0] * v.level[0] * v.blow * s.left;
-                        out[1] += x[1] * v.level[1] * v.blow * s.left;
+                        *l += x[0] * v.level[0] * v.blow * s.left;
+                        *r += x[1] * v.level[1] * v.blow * s.left;
                     }
                 }
             }
@@ -706,16 +709,17 @@ impl Engine {
         for (bus, out) in buses.iter().enumerate() {
             let Some(e) = self.enclosures.get_mut(bus).filter(|_| bus < self.organ.enclosures.len()) else {
                 if used[bus] {
-                    sum.iter_mut().zip(out).for_each(|(s, x)| *s = [s[0] + x[0], s[1] + x[1]]);
+                    sum.iter_mut().enumerate().for_each(|(i, s)| *s = [s[0] + out[0][i], s[1] + out[1][i]]);
                 }
                 continue;
             };
-            for (s, x) in sum[..n].iter_mut().zip(out) {
+            for (i, s) in sum[..n].iter_mut().enumerate() {
                 e.level += e.level_step;
                 e.shelf += e.shelf_step;
                 for c in 0..2 {
-                    e.state[c] += e.low * (x[c] - e.state[c]);
-                    s[c] += e.level * (e.state[c] + e.shelf * (x[c] - e.state[c]));
+                    let x = out[c][i];
+                    e.state[c] += e.low * (x - e.state[c]);
+                    s[c] += e.level * (e.state[c] + e.shelf * (x - e.state[c]));
                 }
             }
         }
@@ -728,7 +732,7 @@ impl Engine {
 
     /// The modeled pipes `group` (of one `kind`: steady, noisy) through `n` samples together, added to their buses
     /// one after the other.
-    fn lanes(&mut self, group: &[usize], kind: (bool, bool), buses: &mut [[[f32; 2]; TICK]; BUSES], n: usize) {
+    fn lanes(&mut self, group: &[usize], kind: (bool, bool), buses: &mut Buses, n: usize) {
         // a lane with no pipe of its own repeats the first's, and its sound and state are thrown away
         let voices: [&Voice; LANES] = lanes(|k| &self.voices[group[if k < group.len() { k } else { 0 }]]);
         let sounds = voices.map(|v| match &v.sound {
@@ -742,37 +746,54 @@ impl Engine {
             let at = pipes[k].wave as usize + which * frames;
             &self.waves[at..at + frames]
         };
+        let floats = |f: &dyn Fn(usize) -> f32| Floats::new(lanes(f));
+        // on release the upper harmonics die first
+        let to = floats(&|k| if voices[k].held { 1.0 } else { 0.0 });
         let mut l = Lanes {
             speaking: lanes(|k| wave(k, 0)),
             steady: lanes(|k| wave(k, 1)),
-            phase: sounds.map(|m| m.phase),
-            step: lanes(|k| (pipes[k].step * voices[k].pitch) as u32),
-            envelope: voices.map(|v| v.envelope),
-            spoken: sounds.map(|m| m.spoken),
-            chiff: sounds.map(|m| m.chiff),
-            band: sounds.map(|m| m.band),
-            random: voices.map(|v| v.random),
-            // on release the upper harmonics die first
-            to: lanes(|k| if voices[k].held { (1.0, pipes[k].attack) } else { (0.0, dying(k)) }),
-            brighter: lanes(|k| if voices[k].held { (1.0, pipes[k].speak) } else { (0.0, dying(k) * 1.5) }),
-            pipe: pipes,
+            bits: Words::new(lanes(|k| pipes[k].bits)),
+            scale: floats(&|k| pipes[k].scale),
+            phase: Words::new(lanes(|k| sounds[k].phase)),
+            step: Words::new(lanes(|k| (pipes[k].step * voices[k].pitch) as u32)),
+            envelope: floats(&|k| voices[k].envelope),
+            spoken: floats(&|k| sounds[k].spoken),
+            chiff: floats(&|k| sounds[k].chiff),
+            low: floats(&|k| sounds[k].band[0]),
+            high: floats(&|k| sounds[k].band[1]),
+            random: Words::new(lanes(|k| voices[k].random.0)),
+            to,
+            by: floats(&|k| if voices[k].held { pipes[k].attack } else { dying(k) }),
+            bright: floats(&|k| if voices[k].held { pipes[k].speak } else { dying(k) * 1.5 }),
+            band: floats(&|k| pipes[k].band),
+            breath: floats(&|k| pipes[k].breath),
+            decay: floats(&|k| pipes[k].chiff_decay),
         };
-        let mut x = [[0.0f32; LANES]; TICK];
+        let mut x = [Floats::all(0.0); TICK];
         match kind {
             (true, true) => modeled::<true, true>(&mut l, self.controls.chiff, &mut x[..n]),
             (true, false) => modeled::<true, false>(&mut l, self.controls.chiff, &mut x[..n]),
             (false, true) => modeled::<false, true>(&mut l, self.controls.chiff, &mut x[..n]),
             (false, false) => modeled::<false, false>(&mut l, self.controls.chiff, &mut x[..n]),
         }
+        let (phase, envelope, spoken) = (l.phase.array(), l.envelope.array(), l.spoken.array());
+        let (chiff, low, high, random) = (l.chiff.array(), l.low.array(), l.high.array(), l.random.array());
+        let mut to = [(0usize, [Floats::all(0.0); 2]); LANES];
         for (k, &i) in group.iter().enumerate() {
             let v = &mut self.voices[i];
-            (v.envelope, v.random) = (l.envelope[k], l.random[k]);
+            (v.envelope, v.random) = (envelope[k], Random(random[k]));
             let Sound::Modeled(m) = &mut v.sound else { unreachable!() };
-            (m.phase, m.spoken, m.chiff, m.band) = (l.phase[k], l.spoken[k], l.chiff[k], l.band[k]);
-            let level = [v.level[0] * v.blow, v.level[1] * v.blow];
-            for (out, x) in buses[usize::from(v.bus)][..n].iter_mut().zip(&x) {
-                out[0] += x[k] * level[0];
-                out[1] += x[k] * level[1];
+            (m.phase, m.spoken, m.chiff, m.band) = (phase[k], spoken[k], chiff[k], [low[k], high[k]]);
+            to[k] = (usize::from(v.bus), v.level.map(|level| Floats::all(level * v.blow)));
+        }
+        // four samples of each pipe at a time; those from `n` on are silent, and no one hears them
+        for at in (0..TICK).step_by(4) {
+            let pipes = turn([x[at], x[at + 1], x[at + 2], x[at + 3]]);
+            for (x, (bus, level)) in pipes.into_iter().zip(to).take(group.len()) {
+                for (out, level) in buses[bus].iter_mut().zip(level) {
+                    let out: &mut [f32; 4] = (&mut out[at..at + 4]).try_into().expect("four");
+                    *out = (Floats::new(*out) + x * level).array();
+                }
             }
         }
     }
@@ -795,112 +816,86 @@ impl Voice {
     }
 }
 
-/// Modeled pipes go through [`modeled`] this many at a time. Each pipe's phase, noise and envelopes are a chain of
-/// steps that wait on each other; side by side, the processor works on the others' while one waits.
-const LANES: usize = 4;
-
-/// [`LANES`] modeled pipes as [`modeled`] moves them, each lane one pipe.
+/// [`LANES`] modeled pipes as [`modeled`] moves them, each lane one pipe. Each pipe's phase, noise and envelopes are a
+/// chain of steps that wait on each other; side by side, one instruction does a step of all four.
 struct Lanes<'a> {
     speaking: [&'a [i16]; LANES],
     steady: [&'a [i16]; LANES],
-    phase: [u32; LANES],
-    step: [u32; LANES],
-    envelope: [f32; LANES],
-    spoken: [f32; LANES],
-    chiff: [f32; LANES],
-    band: [[f32; 2]; LANES],
-    random: [Random; LANES],
+    bits: Words,
+    scale: Floats,
+    phase: Words,
+    step: Words,
+    envelope: Floats,
+    spoken: Floats,
+    chiff: Floats,
+    /// The noise filter's state.
+    low: Floats,
+    high: Floats,
+    random: Words,
     /// Where the envelope and the speaking go, and the share of the way each goes in a sample.
-    to: [(f32, f32); LANES],
-    brighter: [(f32, f32); LANES],
-    pipe: [&'a pipe::Pipe; LANES],
+    to: Floats,
+    by: Floats,
+    bright: Floats,
+    band: Floats,
+    breath: Floats,
+    decay: Floats,
 }
 
 /// [`LANES`] modeled pipes, steady (held and spoken, its chiff gone) or not, noisy (breath or chiff) or not: each lane's
-/// sound in `out`. Each lane is one pipe's own sum, step for step; written a step for all the lanes at a
-/// time, so that the compiler can do the lanes in one vector instruction.
+/// sound in `out`.
 #[inline(always)]
-fn modeled<const STEADY: bool, const NOISY: bool>(l: &mut Lanes, chiff: f32, out: &mut [[f32; LANES]]) {
-    // the state in locals and not behind `l`, so that it stays in registers and not in memory between two samples
-    let (mut phase, mut envelope, mut spoken, mut chiffs, mut random) =
-        (l.phase, l.envelope, l.spoken, l.chiff, l.random);
-    let mut low: [f32; LANES] = core::array::from_fn(|k| l.band[k][0]);
-    let mut high: [f32; LANES] = core::array::from_fn(|k| l.band[k][1]);
-    let step = l.step;
-    let (to, by): ([f32; LANES], [f32; LANES]) = (lanes(|k| l.to[k].0), lanes(|k| l.to[k].1));
-    let (brighter, bright): ([f32; LANES], [f32; LANES]) = (lanes(|k| l.brighter[k].0), lanes(|k| l.brighter[k].1));
-    let band: [f32; LANES] = lanes(|k| l.pipe[k].band);
-    let breath: [f32; LANES] = lanes(|k| l.pipe[k].breath);
-    let decay: [f32; LANES] = lanes(|k| l.pipe[k].chiff_decay);
-    let (bits, scale): ([u32; LANES], [f32; LANES]) = (lanes(|k| l.pipe[k].bits), lanes(|k| l.pipe[k].scale));
+fn modeled<const STEADY: bool, const NOISY: bool>(l: &mut Lanes, chiff: f32, out: &mut [Floats]) {
+    // in locals and not behind `l`, so that it stays in registers and not in memory between two samples
+    let Lanes { bits, scale, step, to, by, bright, band, breath, decay, .. } = *l;
+    let (mut phase, mut envelope, mut spoken, mut chiffs) = (l.phase, l.envelope, l.spoken, l.chiff);
+    let (mut low, mut high, mut random) = (l.low, l.high, l.random);
+    // of a phase's 32 bits, the top `bits` are the frame; 24 of the rest, exact in a float, are how far past it
+    let down = Words::new(bits.array().map(|bits| 32 - bits));
+    let eight = Words::new([8; LANES]);
+    let one = Floats::all(1.0);
     for out in out {
-        let mut x = if STEADY {
-            // most of the pipes, most of the time
-            read(&l.steady, bits, scale, phase)
-        } else {
-            envelope = lanes(|k| envelope[k] + (to[k] - envelope[k]) * by[k]);
-            spoken = lanes(|k| spoken[k] + (brighter[k] - spoken[k]) * bright[k]);
-            let (a, b) = (read(&l.speaking, bits, scale, phase), read(&l.steady, bits, scale, phase));
-            lanes(|k| (a[k] + (b[k] - a[k]) * spoken[k]) * envelope[k])
-        };
-        phase = lanes(|k| phase[k].wrapping_add(step[k]));
+        let at = phase.right(down).array();
+        let past = phase.left(bits).right(eight).floats() * (1.0 / (1u32 << 24) as f32);
+        let mut x = read(&l.steady, at, past) * scale;
+        if !STEADY {
+            envelope = envelope + (to - envelope) * by;
+            spoken = spoken + (to - spoken) * bright;
+            let speaking = read(&l.speaking, at, past) * scale;
+            x = (speaking + (x - speaking) * spoken) * envelope;
+        }
+        phase = phase + step;
         if NOISY {
             // white noise through a band-pass (a state-variable filter)
-            let white: [f32; LANES] = lanes(|k| random[k].next());
-            low = lanes(|k| low[k] + band[k] * high[k]);
-            high = lanes(|k| high[k] + band[k] * (white[k] - low[k] - 0.7 * high[k]));
+            random = random.xorshift();
+            let white = random.signed() * (1.0 / 2_147_483_648.0);
+            low = low + band * high;
+            high = high + band * (white - low - high * 0.7);
             if STEADY {
-                x = lanes(|k| x[k] + high[k] * breath[k]);
+                x = x + high * breath;
             } else {
                 // the chiff goes as the pipe comes to speech
-                let level = lanes(|k| chiffs[k] * chiff * (1.0 - spoken[k]) * 4.0 + breath[k] * envelope[k]);
-                x = lanes(|k| x[k] + high[k] * level[k]);
-                chiffs = lanes(|k| chiffs[k] * decay[k]);
+                x = x + high * (chiffs * chiff * (one - spoken) * 4.0 + breath * envelope);
+                chiffs = chiffs * decay;
             }
         }
         *out = x;
     }
-    (l.phase, l.envelope, l.spoken, l.chiff, l.random) = (phase, envelope, spoken, chiffs, random);
-    l.band = lanes(|k| [low[k], high[k]]);
+    (l.phase, l.envelope, l.spoken, l.chiff) = (phase, envelope, spoken, chiffs);
+    (l.low, l.high, l.random) = (low, high, random);
+}
+
+/// Each lane's wave at its frame and `past` it. The first of the four frames read is the one at the phase: a constant shift
+/// of one frame, the same for every pipe.
+#[inline(always)]
+fn read(waves: &[&[i16]; LANES], at: [u32; LANES], past: Floats) -> Floats {
+    let rows = lanes(|k| waves[k][at[k] as usize..].first_chunk().expect("a wave has 3 frames past its end"));
+    pipe::cubic(columns(rows), past)
 }
 
 /// One value a lane.
 #[inline(always)]
 fn lanes<T>(mut f: impl FnMut(usize) -> T) -> [T; LANES] {
-    // written out, so that the compiler sees four of one step side by side
     [f(0), f(1), f(2), f(3)]
-}
-
-/// Each lane's wave at its phase, as [`pipe::read`].
-#[inline(always)]
-fn read(waves: &[&[i16]; LANES], bits: [u32; LANES], scale: [f32; LANES], phase: [u32; LANES]) -> [f32; LANES] {
-    let (at, f) = (lanes(|k| pipe::at(phase[k], bits[k]).0), lanes(|k| pipe::at(phase[k], bits[k]).1));
-    let rows: [&[i16; 4]; LANES] =
-        lanes(|k| waves[k][at[k]..].first_chunk().expect("a wave has 3 frames past its end"));
-    let [a, b, c, d] = frames(rows);
-    lanes(|k| pipe::cubic([a[k], b[k], c[k], d[k]], f[k]) * scale[k])
-}
-
-/// Four rows of four frames, a lane's a row, turned to a frame a row.
-#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-#[inline(always)]
-fn frames(rows: [&[i16; 4]; LANES]) -> [[f32; LANES]; 4] {
-    core::array::from_fn(|j| lanes(|k| f32::from(rows[k][j])))
-}
-
-/// [`frames`] in NEON's own instructions: the compiler makes more than twice as many of the portable one.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[inline(always)]
-fn frames(rows: [&[i16; 4]; LANES]) -> [[f32; LANES]; 4] {
-    use core::arch::aarch64::*;
-    // SAFETY: the build has NEON; each row is four 16-bit frames, read whole; a float32x4_t is four floats
-    unsafe {
-        let [r0, r1, r2, r3] = rows.map(|r| vcvtq_f32_s32(vmovl_s16(vld1_s16(r.as_ptr()))));
-        let (t0, t1, t2, t3) = (vtrn1q_f32(r0, r1), vtrn2q_f32(r0, r1), vtrn1q_f32(r2, r3), vtrn2q_f32(r2, r3));
-        let low = |x, y| vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(x), vreinterpretq_f64_f32(y)));
-        let high = |x, y| vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(x), vreinterpretq_f64_f32(y)));
-        [low(t0, t2), low(t1, t3), high(t0, t2), high(t1, t3)].map(|v| core::mem::transmute::<float32x4_t, [f32; 4]>(v))
-    }
 }
 
 /// An enclosure's level and its treble's with the shoe at `position`.

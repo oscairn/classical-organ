@@ -16,6 +16,7 @@ extern crate alloc;
 
 pub mod document;
 pub mod engine;
+mod lanes;
 pub mod pipe;
 pub mod registration;
 pub mod sampled;
