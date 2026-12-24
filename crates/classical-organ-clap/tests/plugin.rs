@@ -290,3 +290,67 @@ fn hybrid_organ_shares_chest_coupler_tremulant_and_switches_live() {
     let (_, ended, status) = play(&mut p, 96000, &[off(1, 60)]);
     assert_eq!((ended.len(), status), (1, CLAP_PROCESS_SLEEP));
 }
+
+/// Every saved test state under `tests/states/<version>/*.state` opens cleanly, round-trips through
+/// `state.save`, and renders finite, non-silent audio. The packages repository's `state-check` uses
+/// these same files against published builds.
+#[test]
+fn saved_test_states_open_and_sound() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/states");
+    let mut count = 0usize;
+    for entry in std::fs::read_dir(&dir).expect("tests/states directory") {
+        let vdir = entry.unwrap().path();
+        if !vdir.is_dir() {
+            continue;
+        }
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&vdir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("state"))
+            .collect();
+        files.sort();
+        for file in files {
+            let bytes = std::fs::read(&file).unwrap();
+            let mut p = plugin();
+            assert!(p.load(&bytes), "failed to load {}", file.display());
+            let again = p.save().unwrap();
+            let mut p2 = plugin();
+            assert!(p2.load(&again), "failed to reload saved state for {}", file.display());
+            assert_eq!(p2.save().unwrap(), again, "re-saved round-trip mismatch for {}", file.display());
+            let (audio, _, _) = play(&mut p, 12000, &[on(1, 60)]);
+            let (audio2, _, _) = play(&mut p2, 12000, &[on(1, 60)]);
+            assert!(audio.iter().all(|x| x.is_finite()), "non-finite audio for {}", file.display());
+            assert!(peak(&audio) > 0.001, "silent audio for {} (peak={})", file.display(), peak(&audio));
+            assert_eq!(audio, audio2, "audio diverged after re-save for {}", file.display());
+            count += 1;
+        }
+    }
+    assert!(count >= 3, "expected at least 3 saved test states, found {count}");
+}
+
+#[test]
+#[ignore = "regenerates tests/states/0.1.0/*.state"]
+fn generate_0_1_0_states() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/states/0.1.0");
+    std::fs::create_dir_all(&out).unwrap();
+    let set = |id, value| Send::Param { time: 0, id, value };
+    let cases: &[(&str, &[Send])] = &[
+        ("default-oscairn.state", &[]),
+        (
+            "full-great-coupled.state",
+            &[set(STOP, 1.0), set(STOP + 1, 1.0), set(STOP + 2, 1.0), set(params::COUPLER, 1.0)],
+        ),
+        (
+            "swell-tremulant.state",
+            &[set(STOP + 8, 1.0), set(params::COUPLER, 1.0), set(params::TREMULANT, 1.0), set(params::SHOE, 0.7)],
+        ),
+    ];
+    for (name, events) in cases {
+        let mut p = plugin();
+        if !events.is_empty() {
+            play(&mut p, BLOCK, events);
+        }
+        let bytes = p.save().unwrap();
+        std::fs::write(out.join(name), bytes).unwrap();
+    }
+}
