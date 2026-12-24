@@ -16,7 +16,7 @@ use crate::document::{Organ, Source, Wind};
 use crate::lanes::{columns, turn, Floats, Words, LANES};
 use crate::pipe::{self, PAST};
 use crate::sampled::{self, Play};
-use crate::{approach, gain, ratio, Random, Registration, CHESTS, DIVISIONS, ENCLOSURES, TREMULANTS};
+use crate::{approach, bend, gain, Random, Registration, CHESTS, DIVISIONS, ENCLOSURES, TREMULANTS};
 
 /// Pipes sounding at once, releases included.
 pub const VOICES: usize = 1024;
@@ -811,7 +811,7 @@ impl Voice {
                 cents -= 40.0 * (1.0 - m.spoken);
             }
         }
-        self.pitch = tuning * (1.0 / 440.0) * ratio(cents);
+        self.pitch = tuning * (1.0 / 440.0) * bend(cents);
         self.blow = blow;
     }
 }
