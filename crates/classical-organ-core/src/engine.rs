@@ -183,6 +183,9 @@ pub struct Engine {
     /// By rank and key: the voice it last started in, so that a full organ's keys let go do not each look through
     /// every voice.
     voice_of: Vec<u16>,
+    /// By rank: the level its wind gives its pipes, and the tick it is for. A rank's pipes are on one chest and blown
+    /// alike, so a tick works it out once and not once a pipe.
+    blows: Vec<(u64, f32)>,
     /// The pipes asked for, by rank, and what that followed from.
     sounding: Vec<u128>,
     wanted: Vec<u128>,
@@ -281,6 +284,7 @@ impl Engine {
             samples,
             ended: vec![0; pipes.len()],
             voice_of: vec![0; pipes.len()],
+            blows: vec![(0, 1.0); ranks.len()],
             sounding: vec![0; ranks.len()],
             wanted: vec![0; ranks.len()],
             resolved: Default::default(),
@@ -361,6 +365,7 @@ impl Engine {
         self.free = 0;
         self.now = START;
         self.ended.fill(0);
+        self.blows.fill((0, 1.0));
         self.sounding.fill(0);
         self.resolved = Default::default();
         self.cut = false;
@@ -528,7 +533,8 @@ impl Engine {
         voice.sound = sound;
         // a pipe that starts between two ticks starts on the wind there is
         let wind = self.chests[usize::from(voice.chest)].wind;
-        voice.blown(wind, self.controls.tuning, self.controls.instability, &self.modeled);
+        let blow = gain((wind - 1.0) * voice.wind.level);
+        voice.blown(wind, self.controls.tuning, self.controls.instability, &self.modeled, blow);
         if free.is_some() {
             self.free = v + 1;
         }
@@ -613,7 +619,15 @@ impl Engine {
                 self.free = self.free.min(i);
                 continue;
             }
-            v.blown(self.chests[usize::from(v.chest)].wind, c.tuning, c.instability, &self.modeled);
+            let wind = self.chests[usize::from(v.chest)].wind;
+            let blow = match &mut self.blows[usize::from(v.rank)] {
+                (at, blow) if *at == self.now => *blow,
+                (at, blow) => {
+                    (*at, *blow) = (self.now, gain((wind - 1.0) * v.wind.level));
+                    *blow
+                }
+            };
+            v.blown(wind, c.tuning, c.instability, &self.modeled, blow);
         }
     }
 
@@ -698,8 +712,8 @@ impl Engine {
 }
 
 impl Voice {
-    /// What the wind does to it.
-    fn blown(&mut self, wind: f32, tuning: f32, instability: f32, modeled: &[pipe::Pipe]) {
+    /// What the wind does to it; `blow` is the level the wind gives its rank's pipes.
+    fn blown(&mut self, wind: f32, tuning: f32, instability: f32, modeled: &[pipe::Pipe], blow: f32) {
         let off = wind - 1.0;
         let mut cents = off * self.wind.pitch;
         if let Sound::Modeled(m) = &self.sound {
@@ -710,7 +724,7 @@ impl Voice {
             }
         }
         self.pitch = tuning * (1.0 / 440.0) * ratio(cents);
-        self.blow = gain(off * self.wind.level);
+        self.blow = blow;
     }
 }
 
