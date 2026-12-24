@@ -127,12 +127,18 @@ pub fn sine() -> Vec<f32> {
 
 /// The wave at `phase`, by a cubic through four frames.
 #[inline(always)]
-pub fn read(wave: &[f32], phase: u32) -> f32 {
+pub fn read(wave: &[f32; STRIDE], phase: u32) -> f32 {
+    let (i, f) = at(phase);
+    cubic([wave[i], wave[i + 1], wave[i + 2], wave[i + 3]], f)
+}
+
+/// Where [`read`] reads a wave at `phase`: the first of its four frames, and how far past the second it is.
+#[inline(always)]
+pub fn at(phase: u32) -> (usize, f32) {
     const BITS: u32 = 32 - WAVE.trailing_zeros();
-    let i = (phase >> BITS) as usize;
     let f = (phase & ((1 << BITS) - 1)) as f32 * (1.0 / (1u32 << BITS) as f32);
     // the first of the four is the frame at the phase: a constant shift of one frame, the same for every pipe
-    cubic([wave[i], wave[i + 1], wave[i + 2], wave[i + 3]], f)
+    ((phase >> BITS) as usize, f)
 }
 
 /// Between the second and third of four values.
