@@ -26,7 +26,7 @@ pub const MAX_MODELED_PIPES: usize = 16384;
 pub const MAX_LOOPS: usize = 16;
 
 /// `[key, value]` points, straight lines between them.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Default, Deserialize)]
 #[serde(transparent)]
 pub struct Curve(pub Vec<(u8, f32)>);
 
@@ -53,7 +53,7 @@ pub enum Kind {
     Reed,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Speaking {
     pub ms: Curve,
@@ -61,7 +61,7 @@ pub struct Speaking {
     pub tilt: f32,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Chiff {
     pub level: f32,
@@ -69,7 +69,7 @@ pub struct Chiff {
 }
 
 /// A modeled pipe's voicing; its values over the rank are curves by key.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Voicing {
     pub kind: Kind,
@@ -93,7 +93,7 @@ pub struct Voicing {
     pub release: Curve,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attack {
     pub sample: String,
@@ -105,7 +105,7 @@ pub struct Attack {
     pub max_silence_ms: Option<f32>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Release {
     pub sample: String,
@@ -117,7 +117,7 @@ pub struct Release {
     pub max_hold_ms: Option<f32>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SampledPipe {
     pub key: u8,
@@ -132,7 +132,7 @@ pub struct SampledPipe {
 }
 
 /// What the wind does to a rank's pipes.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wind {
     /// The air a pipe at middle C takes; lower ones take more.
@@ -148,14 +148,14 @@ impl Default for Wind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Source {
     Modeled(Voicing),
     /// The pipes of a rank in key order, each with its key. A key without one is silent.
     Sampled(Vec<SampledPipe>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Rank {
     pub id: String,
     pub footage: f32,

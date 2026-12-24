@@ -268,8 +268,8 @@ impl Plugin for ClassicalOrgan {
         params::drawn(&self.shared.main().model.organ.initial, id).map(f64::from)
     }
 
-    fn memory(&self, _rate: f64, _max_frames: u32) -> Option<Memory> {
-        let (waves, samples) = self.shared.main().model.bytes();
+    fn memory(&self, rate: f64, _max_frames: u32) -> Option<Memory> {
+        let (waves, samples) = self.shared.main().model.bytes(rate as f32);
         Some(Memory { shared_bytes: waves, context_bytes: Engine::CONTEXT_BYTES as u64, asset_bytes: samples })
     }
 
