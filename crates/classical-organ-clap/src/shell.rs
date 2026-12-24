@@ -6,6 +6,7 @@
 use std::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use classical_organ_core::document::FORMAT;
@@ -84,7 +85,13 @@ unsafe extern "C" fn create(
         (*ask(CLAP_EXT_PARAMS).cast::<clap_plugin_params>(), *ask(CLAP_EXT_STATE).cast::<clap_plugin_state>())
     };
     let shell = Shell {
-        raw: clap_plugin { init: Some(init), destroy: Some(destroy), get_extension: Some(get_extension), ..*table },
+        raw: clap_plugin {
+            init: Some(init),
+            destroy: Some(destroy),
+            get_extension: Some(get_extension),
+            on_main_thread: Some(on_main_thread),
+            ..*table
+        },
         plugin,
         host,
         shared: None,
@@ -208,6 +215,23 @@ unsafe extern "C" fn load(p: *const clap_plugin, stream: *const clap_istream) ->
         host.rescan();
     }
     loaded
+}
+
+unsafe extern "C" fn on_main_thread(p: *const clap_plugin) {
+    // SAFETY: our plugin.
+    let shell = unsafe { shell(p) };
+    // SAFETY: the SDK's plugin and function.
+    unsafe {
+        if let Some(f) = (*shell.plugin).on_main_thread {
+            f(shell.plugin);
+        }
+    }
+    // after the SDK's call, as in `load`
+    let Some(shared) = shell.shared.as_ref().filter(|s| s.moved.swap(false, Ordering::AcqRel)) else { return };
+    if let Some(host) = shared.host.get() {
+        host.rescan_values();
+        host.mark_dirty();
+    }
 }
 
 static ITEM_CHOICE: sys::oscairn_plugin_item_choice =

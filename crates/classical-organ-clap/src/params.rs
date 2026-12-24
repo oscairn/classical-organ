@@ -2,8 +2,10 @@
 //! The parameters (docs/parameters.md). Their ids are permanent, and a stop, coupler, tremulant or shoe has the one of
 //! its slot in the model, so every slot has a parameter whether the model fills it or not. The names here are the slots'
 //! own: the loaded model's are put over them in `crate::shell`.
-use classical_organ_core::{Controls, Registration, COUPLERS, ENCLOSURES, STOPS, TREMULANTS};
-use oscairn_plugin::sys::oscairn_widget::{OSCAIRN_WIDGET_KNOB, OSCAIRN_WIDGET_SLIDER, OSCAIRN_WIDGET_SWITCH};
+use classical_organ_core::{Controls, Registration, COUPLERS, ENCLOSURES, GENERALS, STOPS, TREMULANTS};
+use oscairn_plugin::sys::oscairn_widget::{
+    OSCAIRN_WIDGET_BUTTONS, OSCAIRN_WIDGET_KNOB, OSCAIRN_WIDGET_SLIDER, OSCAIRN_WIDGET_SWITCH,
+};
 use oscairn_plugin::{Param, Params};
 
 pub const VOLUME: u32 = 0;
@@ -17,6 +19,8 @@ pub const INSTABILITY: u32 = 11;
 pub const CHIFF: u32 = 12;
 pub const TREMULANT_RATE: u32 = 20;
 pub const TREMULANT_DEPTH: u32 = 21;
+/// The General pistons: a value of On presses one, and it goes back to Off.
+pub const GENERAL: u32 = 30;
 /// The first slot's id of each kind.
 pub const STOP: u32 = 1000;
 pub const COUPLER: u32 = 2000;
@@ -73,6 +77,7 @@ const fn numbered<const N: usize, const L: usize>(word: &[u8]) -> [[u8; L]; N] {
     names
 }
 
+static GENERAL_NAMES: [[u8; 10]; GENERALS] = numbered(b"General ");
 static STOP_NAMES: [[u8; 8]; STOPS] = numbered(b"Stop ");
 static COUPLER_NAMES: [[u8; 10]; COUPLERS] = numbered(b"Coupler ");
 static TREMULANT_NAMES: [[u8; 12]; TREMULANTS] = numbered(b"Tremulant ");
@@ -110,13 +115,19 @@ const GLOBALS: [Param; 11] = [
     percent(TREMULANT_DEPTH, "Tremulant Depth", "Tremulants", 200.0, 100.0),
 ];
 
-const COUNT: usize = GLOBALS.len() + ENCLOSURES + TREMULANTS + COUPLERS + STOPS;
+const COUNT: usize = GLOBALS.len() + GENERALS + ENCLOSURES + TREMULANTS + COUPLERS + STOPS;
 
 pub static TABLE: [Param; COUNT] = {
     let mut table = [GLOBALS[0]; COUNT];
     let (mut at, mut i) = (0, 0);
     while i < GLOBALS.len() {
         table[at] = GLOBALS[i];
+        (at, i) = (at + 1, i + 1);
+    }
+    i = 0;
+    while i < GENERALS {
+        table[at] =
+            switch(GENERAL + i as u32, text(&GENERAL_NAMES[i]), "Generals", false).widget(OSCAIRN_WIDGET_BUTTONS);
         (at, i) = (at + 1, i + 1);
     }
     i = 0;

@@ -39,6 +39,8 @@ pub const TREMULANTS: usize = 16;
 pub const ENCLOSURES: usize = 8;
 pub const DIVISIONS: usize = 8;
 pub const CHESTS: usize = 32;
+/// General pistons.
+pub const GENERALS: usize = 10;
 
 /// Decibels to a factor.
 pub(crate) fn gain(db: f32) -> f32 {

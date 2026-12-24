@@ -60,6 +60,7 @@ is permanent: saved sounds name the model by it.
 | `tremulants` | 16 | `slot`, `id`, `name`; the `chests` it shakes, `rate` in Hz, `depth` as a part of the pressure |
 | `initial` | | the stops, couplers and tremulants drawn when the organ is chosen, by id |
 | `crescendo` | 128 | its steps after "none", each a list of ids it adds to the steps before |
+| `generals` | 10 | what the General pistons draw, each a list of ids. A piston puts in every stop, coupler and tremulant it does not name. From plugin version 0.3.0: older ones refuse a document that has it |
 
 A **slot** ties a stop, coupler or tremulant to a parameter ([ids](parameters.md)), so it is permanent too: automation
 and saved sounds follow it. An enclosure's slot is its place in the list. Stops, couplers and tremulants share one set of
@@ -89,6 +90,7 @@ A **modeled** rank has `pipe`:
 | `detune` | cents off, for a celeste |
 | `drift`, `variation` | how far a pipe wanders, in cents, and how much each differs from its neighbours, 0 to 1 |
 | `release` | the time it dies away in, ms |
+| `struck` | optional, `true` for chimes or a harp: the pipe dies away by `release` as soon as it has spoken, whether its key is held or not. From plugin version 0.3.0 |
 
 A **sampled** rank has `pipes`, a list by rising `key`. A key without one is silent. Each pipe has `tune` (cents),
 `level` (dB) and

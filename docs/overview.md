@@ -18,7 +18,7 @@ The instrument unifies physical pipe modeling and multi-loop sample playback in 
 
 - **Physical modeling core** — synthesizes flue and reed pipe families in real time with wind-chest behavior and authentic speech transients, requiring zero sample downloads.
 - **Hybrid & sampled engine** — plays multi-loop sustain samples and release tails per pipe, beside modeled ranks. Streaming them from disk is planned.
-- **Console controls** — stop lists, swell pedals, tremulants and per-model crescendo steps. Combination pistons are planned.
+- **Console controls** — stop lists, swell pedals, tremulants, per-model crescendo steps and General pistons. Setting pistons from the console is planned.
 
 ## Models & customization
 

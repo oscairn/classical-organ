@@ -71,6 +71,10 @@ impl Host {
     pub fn rescan(&self) {
         let _ = ask!(self.params, rescan, self.host, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES);
     }
+    /// The parameters' values changed; not from inside a call of the SDK's either.
+    pub fn rescan_values(&self) {
+        let _ = ask!(self.params, rescan, self.host, CLAP_PARAM_RESCAN_VALUES);
+    }
     /// Any thread: the host processes again (it does not while the plugin sleeps).
     pub fn request_process(&self) {
         let _ = ask!(self.host, request_process, self.host);

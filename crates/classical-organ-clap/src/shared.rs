@@ -2,7 +2,7 @@
 //! What the plugin and its shell share: the model (main thread), and the two places an engine passes through between the
 //! main thread, which makes and frees it, and the audio thread, which plays it.
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use classical_organ_core::Engine;
@@ -43,6 +43,8 @@ pub struct Shared {
     pub pending: Place,
     /// The engine it is done with, for the main thread to free.
     pub retired: Place,
+    /// A piston moved the stops, and the host has not been told.
+    pub moved: AtomicBool,
     /// Main thread; a lock because CLAP's rule and not the compiler's says so.
     main: Mutex<Main>,
 }
@@ -56,7 +58,13 @@ pub struct Main {
 impl Shared {
     pub fn new() -> Self {
         let main = Mutex::new(Main { model: Model::built_in(), rate: None });
-        Self { host: OnceLock::new(), pending: Place::default(), retired: Place::default(), main }
+        Self {
+            host: OnceLock::new(),
+            pending: Place::default(),
+            retired: Place::default(),
+            moved: AtomicBool::new(false),
+            main,
+        }
     }
     /// Not on the audio thread, and not kept over a call to the host or the SDK: either may come back here.
     pub fn main(&self) -> MutexGuard<'_, Main> {

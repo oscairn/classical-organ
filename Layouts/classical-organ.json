@@ -26,6 +26,22 @@
       ]
     },
     {
+      "id": "generals",
+      "title": "Generals",
+      "elements": [
+        {"element": "button", "label": "General 1", "parameter": {"id": 30}, "place": {"x": 0, "y": 0, "w": 2, "h": 1}},
+        {"element": "button", "label": "General 2", "parameter": {"id": 31}, "place": {"x": 2, "y": 0, "w": 2, "h": 1}},
+        {"element": "button", "label": "General 3", "parameter": {"id": 32}, "place": {"x": 4, "y": 0, "w": 2, "h": 1}},
+        {"element": "button", "label": "General 4", "parameter": {"id": 33}, "place": {"x": 6, "y": 0, "w": 2, "h": 1}},
+        {"element": "button", "label": "General 5", "parameter": {"id": 34}, "place": {"x": 0, "y": 1, "w": 2, "h": 1}},
+        {"element": "button", "label": "General 6", "parameter": {"id": 35}, "place": {"x": 2, "y": 1, "w": 2, "h": 1}},
+        {"element": "button", "label": "General 7", "parameter": {"id": 36}, "place": {"x": 4, "y": 1, "w": 2, "h": 1}},
+        {"element": "button", "label": "General 8", "parameter": {"id": 37}, "place": {"x": 6, "y": 1, "w": 2, "h": 1}},
+        {"element": "button", "label": "General 9", "parameter": {"id": 38}, "place": {"x": 0, "y": 2, "w": 2, "h": 1}},
+        {"element": "button", "label": "General 10", "parameter": {"id": 39}, "place": {"x": 2, "y": 2, "w": 2, "h": 1}}
+      ]
+    },
+    {
       "id": "stops",
       "title": "Stops",
       "pages": [

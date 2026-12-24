@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The plugin as the SDK runs it: notes and parameters to the engine, its sound to the host, and the saved state.
 use std::cell::Cell;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use classical_organ_core::document::FORMAT;
-use classical_organ_core::{Engine, Organ};
+use classical_organ_core::{Engine, Organ, GENERALS};
 use oscairn_plugin::clap_sys::ext::log::{CLAP_LOG_ERROR, CLAP_LOG_WARNING};
 use oscairn_plugin::clap_sys::plugin_features;
 use oscairn_plugin::{Asset, AudioPort, Block, Descriptor, Event, Host, Memory, Note, NotePort, Param, Params};
@@ -59,6 +60,28 @@ impl ClassicalOrgan {
             engine.held = self.notes.held();
             engine.cut = cut;
             engine.follow();
+        }
+    }
+
+    /// General piston `i`: its stops, couplers and tremulants are drawn, and all the others go in.
+    fn press(&mut self, i: usize, params: &Params) {
+        params.set(params::GENERAL + i as u32, 0.0);
+        self.adopt(params);
+        // without an engine the plugin is not active, and this is the main thread
+        let organ = self.engine.as_ref().map_or_else(|| self.shared.main().model.organ.clone(), |e| e.organ().clone());
+        // a piston the model leaves blank moves nothing
+        if let Some(general) = organ.generals.get(i) {
+            for p in &TABLE {
+                let Some(on) = params::drawn(general, p.id) else { continue };
+                params.set(p.id, f64::from(on));
+                if let Some(engine) = &mut self.engine {
+                    params::apply(&mut engine.controls, p.id, f64::from(on));
+                }
+            }
+        }
+        self.shared.moved.store(true, Ordering::Release);
+        if let Some(host) = self.shared.host.get() {
+            host.request_callback();
         }
     }
 
@@ -164,6 +187,12 @@ impl Plugin for ClassicalOrgan {
             Event::NoteOff { note, .. } => self.end(&note, false, block),
             Event::Choke(note) => self.end(&note, true, block),
             Event::Param { id, value, note } if note == Note::ANY => {
+                if let Some(i) = id.checked_sub(params::GENERAL).filter(|i| *i < GENERALS as u32) {
+                    if value >= 0.5 {
+                        self.press(i as usize, block.params());
+                    }
+                    return;
+                }
                 if let Some(engine) = &mut self.engine {
                     params::apply(&mut engine.controls, id, value);
                 }
