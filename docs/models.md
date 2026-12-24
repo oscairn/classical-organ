@@ -103,6 +103,22 @@ A **sampled** rank has `pipes`, a list by rising `key`. A key without one is sil
 A `sample` is the id of a sample in an installed Oscairn Sample Pack (64 hex digits). Modeled and sampled ranks may stand
 in one organ, on the same chests and in the same boxes.
 
+## Converting GrandOrgue and Hauptwerk sets
+
+`oscairn-organ-convert` (`crates/classical-organ-convert`) converts GrandOrgue (`.organ` / ODF) and unencrypted
+Hauptwerk (`.Organ_Hauptwerk_xml`) organ definitions into an RFC 0052 model folder
+(`Items/org.oscairn.classical-organ.model/<slug>.oorgan-model/model.json`) and a deduplicated `.osp` sample pack
+(`Samples/<slug>.osp`):
+
+```sh
+cargo run --release -p oscairn-classical-organ-convert -- path/to/organ.organ --out ./converted
+cargo run --release -p oscairn-classical-organ-convert -- path/to/organ.Organ_Hauptwerk_xml --out ./converted --mono --max-releases 2
+```
+
+Encrypted Hauptwerk sample sets are refused. Every skipped or approximated element (such as pistons, console panels, or
+excess divisions) is listed in the conversion report, along with the total uncompressed PCM size against the 128 MiB
+in-memory budget.
+
 ## Limits today
 
 - A model's samples are held in memory whole, at most 128 MiB of them.

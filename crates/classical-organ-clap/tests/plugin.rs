@@ -239,3 +239,54 @@ fn a_model_of_samples_plays_from_a_pack() {
     assert!(peak(&sound[..480]) > 0.0);
     assert_eq!((ended.len(), status), (1, CLAP_PROCESS_SLEEP));
 }
+
+#[test]
+fn hybrid_organ_shares_chest_coupler_tremulant_and_switches_live() {
+    let pack = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sweep.osp");
+    let id = oscairn_sample_io::Pack::open(&pack).unwrap().samples().next().unwrap().0;
+    let id = oscairn_sample_io::loader::hex(&id);
+    SAMPLE.set(Some((id.clone(), pack)));
+
+    let hybrid = format!(
+        r#"{{"format":"{FORMAT}","version":1,"info":{{"id": "test.hybrid", "name": "Hybrid Organ"}},
+        "enclosures":[{{"id":"box","name":"Swell Box","closed":{{"level":-18,"shelf_hz":900,"shelf":-12}}}}],
+        "chests":[{{"id":"shared","capacity":300,"supply":1500,"enclosure":"box"}}],
+        "divisions":[{{"id":"great","name":"Great","channel":1}},{{"id":"swell","name":"Swell","channel":2}}],
+        "ranks":[
+          {{"id":"sampled-8","source":"sampled","footage":8,"low":60,"high":60,"chest":"shared","pipes":[{{"key":60,
+            "attacks":[{{"sample":"{id}","loops":[[2000,9000],[4000,20000]]}}],
+            "releases":[{{"sample":"{id}","start":29000}}]}}]}},
+          {{"id":"modeled-4","source":"modeled","footage":4,"low":36,"high":96,"chest":"shared","pipe":{{"kind":"flue",
+            "harmonics":[[60,[0,-12,-24]]],"speaking":{{"ms":[[60,25]],"tilt":-6}},"release":[[60,80]]}}}}],
+        "stops":[
+          {{"slot":0,"id":"gt-sampled","name":"Flauto 8'","division":"great","ranks":[{{"rank":"sampled-8"}}]}},
+          {{"slot":1,"id":"sw-modeled","name":"Octave 4'","division":"swell","ranks":[{{"rank":"modeled-4"}}]}}],
+        "couplers":[{{"slot":0,"id":"sw-to-gt","name":"Swell to Great","from":"great","to":"swell"}}],
+        "tremulants":[{{"slot":0,"id":"trem","name":"Main Tremulant","chests":["shared"],"rate":5.5,"depth":0.12}}],
+        "initial":["gt-sampled","sw-modeled","sw-to-gt","trem"]}}"#
+    );
+    let organ = item("hybrid", &sha('e'), &hybrid);
+    let mut p = plugin();
+    // Hold middle C on built-in Oscairn, then switch live to the hybrid organ
+    play(&mut p, 12000, &[on(1, 60)]);
+    assert_eq!(choose(&p, Some(&organ)), Ok(()));
+    assert_eq!(p.main_thread(), RESCAN);
+    let (open_sound, ended, _) = play(&mut p, 36000, &[]);
+    assert!(ended.is_empty());
+    let open = peak(&open_sound[24000..]);
+    assert!(open > 0.01, "expected hybrid sound under held key, got {open}");
+
+    // Closing the swell shoe attenuates both the sampled and modeled ranks on the shared chest
+    let set = |id, value| Send::Param { time: 0, id, value };
+    let (closed_sound, ..) = play(&mut p, 36000, &[set(params::SHOE, 0.0)]);
+    let closed = peak(&closed_sound[24000..]);
+    assert!(closed < open * 0.35, "open={open}, closed={closed}");
+
+    // Switch back to built-in Oscairn under held keys and release cleanly
+    assert_eq!(choose(&p, None), Ok(()));
+    p.main_thread();
+    let (back, ..) = play(&mut p, 12000, &[]);
+    assert!(peak(&back[6000..]) > 0.003);
+    let (_, ended, status) = play(&mut p, 96000, &[off(1, 60)]);
+    assert_eq!((ended.len(), status), (1, CLAP_PROCESS_SLEEP));
+}
