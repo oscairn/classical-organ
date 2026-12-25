@@ -16,7 +16,7 @@ const RESCAN: u32 = CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES;
 #[test]
 fn every_slot_has_a_parameter_of_its_own_and_the_table_starts_as_the_built_in_organ() {
     let ids: Vec<u32> = TABLE.iter().map(|p| p.id).collect();
-    let wanted = (0..6).chain(10..13).chain(20..22).chain(2200..2208).chain(2100..2116).chain(2000..2064);
+    let wanted = (0..6).chain(10..13).chain(20..22).chain(30..40).chain(2200..2208).chain(2100..2116).chain(2000..2064);
     assert_eq!(ids, wanted.chain(1000..1512).collect::<Vec<_>>());
     let name = |id| TABLE.iter().find(|p| p.id == id).unwrap().name;
     assert_eq!(
@@ -384,6 +384,39 @@ fn instances_of_one_organ_report_its_shared_pipes_once() {
     assert_eq!(shared(&b), made.bytes());
     drop(a);
     assert_eq!(shared(&b), made.bytes());
+}
+
+#[test]
+fn a_general_piston_draws_its_registration_and_puts_the_rest_in() {
+    let generals = r#""generals": [["gt-flute-8", "sw-gt-8"], ["gt-trumpet-8", "sw-tremulant"]], "initial""#;
+    let organ = item("generals", &sha('a'), &other_organ().replacen("\"initial\"", generals, 1));
+    let mut p = plugin();
+    choose(&p, Some(&organ)).unwrap();
+    p.main_thread();
+    let press = |i| Send::Param { time: 0, id: params::GENERAL + i, value: 1.0 };
+    let drawn = |p: &oscairn_plugin::testing::Harness| -> Vec<u32> {
+        let on = TABLE.iter().filter(|t| params::slot(t.id).is_some_and(|s| !matches!(s, params::Slot::Shoe(_))));
+        on.map(|t| t.id).filter(|id| value(p, *id) == 1.0).collect()
+    };
+    let (flute, _, _) = play(&mut p, 24000, &[press(0), on(1, 60)]);
+    assert!(peak(&flute[12000..]) > 0.003, "{}", peak(&flute[12000..]));
+    assert_eq!(drawn(&p), [params::COUPLER, STOP + 1]);
+    DIRTY.set(0);
+    assert_eq!((p.main_thread(), DIRTY.get()), (CLAP_PARAM_RESCAN_VALUES, 1), "the host is told");
+    // under a held key, by hand on top, and pressed again
+    play(&mut p, 4800, &[press(1), Send::Param { time: 9, id: STOP + 5, value: 1.0 }]);
+    assert_eq!(drawn(&p), [params::TREMULANT, STOP + 5, STOP + 7]);
+    play(&mut p, 4800, &[press(1)]);
+    assert_eq!(drawn(&p), [params::TREMULANT, STOP + 7]);
+    assert_eq!(value(&p, params::GENERAL + 1), 0.0, "a piston springs back");
+    // one the organ leaves blank
+    play(&mut p, 4800, &[press(9)]);
+    assert_eq!(drawn(&p), [params::TREMULANT, STOP + 7]);
+    // what it drew is what is saved
+    ITEMS.set(vec![organ]);
+    let mut q = plugin();
+    assert!(q.load(&p.save().unwrap()));
+    assert_eq!(drawn(&q), [params::TREMULANT, STOP + 7]);
 }
 
 #[test]

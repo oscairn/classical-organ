@@ -17,6 +17,7 @@ called by its number and does nothing. The names and the modules of the others c
 | 12 | Chiff | 0 to 200 % |
 | 20 | Tremulant Rate, of the model's own | 0 to 200 % |
 | 21 | Tremulant Depth, of the model's own | 0 to 200 % |
+| 30 to 39 | General pistons 1 to 10. On presses one: it draws the model's registration for it, puts everything else in, and goes back to Off. One the model leaves blank does nothing | Off, On |
 | 1000 to 1511 | Stops, slot 0 to 511 | Off, On |
 | 2000 to 2063 | Couplers, slot 0 to 63 | Off, On |
 | 2100 to 2115 | Tremulants, slot 0 to 15 | Off, On |

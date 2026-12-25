@@ -697,6 +697,7 @@ impl Engine {
                 Sound::Modeled(m) => {
                     if v.held && m.spoken > 0.9995 && v.envelope > 0.9995 {
                         (m.spoken, v.envelope) = (1.0, 1.0);
+                        v.held = !self.modeled.pipes[m.pipe as usize].struck;
                     }
                     if m.chiff < SILENCE {
                         m.chiff = 0.0;

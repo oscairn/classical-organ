@@ -7,7 +7,7 @@ use core::ops::RangeInclusive;
 use serde::de::IgnoredAny;
 use serde::Deserialize;
 
-use crate::{Registration, CHESTS, COUPLERS, DIVISIONS, ENCLOSURES, STOPS, TREMULANTS};
+use crate::{Registration, CHESTS, COUPLERS, DIVISIONS, ENCLOSURES, GENERALS, STOPS, TREMULANTS};
 
 /// The document's format, which is the item type's id.
 pub const FORMAT: &str = "org.oscairn.classical-organ.model";
@@ -91,6 +91,9 @@ pub struct Voicing {
     #[serde(default)]
     pub variation: f32,
     pub release: Curve,
+    /// A chime or a harp: once it has spoken it dies away by `release`, whether its key is held or not.
+    #[serde(default)]
+    pub struck: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -242,6 +245,8 @@ pub struct Organ {
     pub initial: Registration,
     /// The crescendo's steps after "none", each holding all the ones before it.
     pub crescendo: Vec<Registration>,
+    /// What each General piston draws, in place of all that was drawn.
+    pub generals: Vec<Registration>,
 }
 
 /// The document as written.
@@ -268,6 +273,8 @@ mod raw {
         pub initial: Vec<String>,
         #[serde(default)]
         pub crescendo: Vec<Vec<String>>,
+        #[serde(default)]
+        pub generals: Vec<Vec<String>>,
     }
 
     /// The info block every library item has; the organ uses its id and name.
@@ -604,6 +611,7 @@ impl Organ {
         count("ranks", &d.ranks, 1..=MAX_RANKS)?;
         count("stops", &d.stops, 1..=STOPS)?;
         count("crescendo steps", &d.crescendo, 0..=MAX_CRESCENDO)?;
+        count("generals", &d.generals, 0..=GENERALS)?;
         ids("chest", d.chests.iter().map(|c| &c.id))?;
         ids("enclosure", d.enclosures.iter().map(|c| &c.id))?;
         ids("division", d.divisions.iter().map(|c| &c.id))?;
@@ -636,6 +644,8 @@ impl Organ {
         for step in &d.crescendo {
             crescendo.push(registration(step, crescendo.last().copied().unwrap_or_default())?);
         }
+
+        let generals = d.generals.iter().map(|ids| registration(ids, Registration::default())).collect::<Check<_>>()?;
 
         let division = |id: &str| find("division", d.divisions.iter().map(|x| &x.id), id).map(|i| i as u8);
         let mut stops = Vec::with_capacity(d.stops.len());
@@ -730,6 +740,7 @@ impl Organ {
             tremulants,
             initial,
             crescendo,
+            generals,
         };
         if organ.modeled_pipes() > MAX_MODELED_PIPES {
             return Err(format!("{} modeled pipes: at most {MAX_MODELED_PIPES}", organ.modeled_pipes()));

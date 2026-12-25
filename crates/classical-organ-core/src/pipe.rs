@@ -49,6 +49,8 @@ pub struct Pipe {
     /// The noise's band: its filter's frequency coefficient.
     pub band: f32,
     pub drift: f32,
+    /// It dies away once it has spoken.
+    pub struck: bool,
 }
 
 /// The pitch of `key` on a rank, with A at 440 Hz.
@@ -137,6 +139,7 @@ pub fn prepare(
         // around the second harmonic, where a flue pipe's edge tone is
         band: 2.0 * Real::sin(core::f32::consts::PI * (2.0 * hz / rate).min(0.15)),
         drift: voicing.drift,
+        struck: voicing.struck,
     }
 }
 

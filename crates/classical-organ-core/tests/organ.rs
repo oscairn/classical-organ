@@ -614,6 +614,25 @@ fn engines_of_one_organ_and_rate_share_their_pipes_and_sound_the_same() {
 }
 
 #[test]
+fn a_struck_pipe_dies_away_under_its_key() {
+    let mut organ = Organ::built_in();
+    let Source::Modeled(voicing) = &mut organ.ranks[0].source else { unreachable!() };
+    voicing.struck = true;
+    voicing.release.0 = vec![(36, 1000.0)];
+    let mut e = Engine::new(Arc::new(organ), vec![], RATE).unwrap();
+    draw(&mut e, &["gt-principal-8"]);
+    press(&mut e, GREAT, &[60]);
+    let (sound, _) = render(&mut e, 144000);
+    let at = |s: f32| rms(&sound[(s * RATE) as usize..][..4800]);
+    assert!(at(0.05) > 0.003 && at(0.6) < at(0.05) * 0.3, "{} then {}", at(0.05), at(0.6));
+    assert_eq!(e.active(), 0, "it has ended, its key still held");
+    lift(&mut e, GREAT, &[60]);
+    render(&mut e, 480);
+    press(&mut e, GREAT, &[60]);
+    assert!(peak(&render(&mut e, 4800).0) > 0.003, "struck again");
+}
+
+#[test]
 fn the_built_in_organs_waves_fit_in_little_memory() {
     // 16-bit and as short as each pipe's harmonics allow: about a ninth of two 1027-frame float waves a pipe
     let e = built_in();
