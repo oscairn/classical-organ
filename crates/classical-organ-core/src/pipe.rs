@@ -72,8 +72,9 @@ const RELEASED: f32 = 5.0;
 
 /// How loud harmonic `h` (from 0) is while the pipe comes to speech, dB from its steady level.
 ///
-/// A flue pipe's octave and twelfth sound before its fundamental: 10 to 20 dB ahead of it 20 ms into the speech of recorded
-/// Principals between keys 42 and 60, and less in the treble. Reeds, and what is struck, only darken by the tilt.
+/// A flue pipe's octave and twelfth sound before its fundamental. Of four recorded Principal pipes between keys 42 and 55,
+/// three had the octave 10 to 30 dB ahead 20 ms into their speech, and in the treble it leads by less; how much is ours.
+/// Reeds, and what is struck, only darken by the tilt.
 fn speech(voicing: &Voicing, h: usize) -> f32 {
     let tilt = voicing.speaking.tilt;
     match h {
