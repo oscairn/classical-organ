@@ -5,6 +5,9 @@
 //! with the ones that do. So a pipe asked for twice (two stops, a coupler) sounds once, a change of stop or coupler under
 //! held keys starts and stops only the pipes that differ, and no order of events leaves a pipe stuck.
 //!
+//! The ranks of a compound stop (a mixture, a cornet) sound as one pipe a key: past the organ's own ranks, each compound
+//! ([`crate::compound`]) is a rank more here.
+//!
 //! Wind, tremulants and enclosures move every [`TICK`] samples, counted from the engine's start and not from the block's,
 //! so the block size does not change the sound.
 use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
@@ -12,12 +15,13 @@ use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
 use oscairn_sample_playback::math::Real;
 use oscairn_sample_playback::SampleView;
 
-use crate::document::{Organ, Source, Wind};
+use crate::document::{Coupler, Organ, Rank, Source, Stop, Wind};
 use crate::lanes::{columns, fetch, turn, Floats, Words, LANES};
 use crate::pipe::{self, PAST};
 use crate::prepared::Prepared;
 use crate::sampled::{self, Play};
-use crate::{approach, bend, gain, Random, Registration, CHESTS, DIVISIONS, ENCLOSURES, TREMULANTS};
+use crate::{approach, bend, compound, gain, Random, Registration};
+use crate::{CHESTS, COUPLERS, DIVISIONS, ENCLOSURES, TREMULANTS};
 
 /// Pipes sounding at once, releases included.
 pub const VOICES: usize = 1024;
@@ -128,13 +132,39 @@ struct Voice {
     sound: Sound,
 }
 
-/// Where a rank's pipes are.
+/// Octaves from the lowest pipe's to past the hearing, in which [`Engine::rate_ranks`] weighs ranks against each other.
+const OCTAVES: usize = 16;
+/// The octaves a rank's harmonics reach, from two below its key's: 32' to the 64th harmonic of the highest mixture's.
+const REACH: usize = 12;
+
+/// Where a rank's pipes are, and what is the same for all of them.
 struct RankAt {
+    /// None if it only sounds in a compound.
     keys: u128,
     /// The first of its keys' places in `Engine::pipes` and `Engine::ended`.
     first: u32,
     low: u8,
+    chest: u8,
+    wind: Wind,
+    level: f32,
+    /// The power of one pipe by octave, from two octaves below its key's own.
+    power: [f32; REACH],
+    /// How well a pipe carries in a full organ: see [`carries`].
+    carries: f32,
 }
+
+/// Keys that play a division: the ones held on it, or what a coupler makes of another's.
+#[derive(Clone, Copy, Default)]
+struct Route {
+    from: u8,
+    to: u8,
+    shift: i8,
+    /// The keys of `from` it takes.
+    keys: u128,
+}
+
+/// The keys' own division, every coupler, and the Bass and Melody Couplers.
+const ROUTES: usize = DIVISIONS + COUPLERS + 2;
 
 struct ChestNow {
     pressure: f32,
@@ -184,7 +214,10 @@ pub struct Engine {
     modeled: Arc<Prepared>,
     sampled: Vec<sampled::Pipe>,
     samples: Vec<SampleView>,
+    /// The organ's ranks, then its compounds.
     ranks: Vec<RankAt>,
+    /// By stop: the places in `ranks` it plays and the semitones each is above the key.
+    plays: Vec<Vec<(u16, i8)>>,
     /// By rank and key: a place in `modeled` or `sampled`, or NO_PIPE.
     pipes: Vec<u32>,
     /// By rank and key: when the pipe last ended its note.
@@ -200,6 +233,9 @@ pub struct Engine {
     wanted: Vec<u128>,
     /// Those asked for that `limit` leaves out.
     spared: Vec<u128>,
+    /// How much of what is asked for each rank is heard as, and the ranks by it, the most heard first.
+    heard: Vec<f32>,
+    order: Vec<u16>,
     resolved: (Registration, [u128; 16], [bool; 2]),
     voices: Vec<Voice>,
     active: usize,
@@ -241,13 +277,17 @@ impl Engine {
             let first = pipes.len();
             pipes.resize(first + usize::from(rank.high - rank.low) + 1, NO_PIPE);
             let mut keys = 0u128;
+            let whole = compound::has(&modeled.compounds, ranks.len());
             match &rank.source {
                 Source::Modeled(voicing) => {
                     for key in rank.low..=rank.high {
+                        tail = tail.max(voicing.release.at(f32::from(key)) * 0.002 * rate);
+                        if whole {
+                            continue;
+                        }
                         pipes[first + usize::from(key - rank.low)] = next;
                         next += 1;
                         keys |= 1 << key;
-                        tail = tail.max(voicing.release.at(f32::from(key)) * 0.002 * rate);
                     }
                 }
                 Source::Sampled(list) => {
@@ -265,7 +305,43 @@ impl Engine {
                     }
                 }
             }
-            ranks.push(RankAt { keys, first: first as u32, low: rank.low });
+            let power = octaves(rank, 0, rate);
+            ranks.push(RankAt {
+                keys,
+                first: first as u32,
+                low: rank.low,
+                chest: rank.chest,
+                wind: rank.wind,
+                level: gain(rank.level),
+                power,
+                carries: carries(&power),
+            });
+        }
+        let mut plays: Vec<_> = organ.stops.iter().map(|s| s.ranks.clone()).collect();
+        for c in &modeled.compounds {
+            plays.iter_mut().filter(|p| **p == c.ranks).for_each(|p| *p = vec![(ranks.len() as u16, 0)]);
+            let (first, low, high) = (pipes.len(), c.keys.trailing_zeros(), c.keys.ilog2());
+            pipes.resize(first + (high - low) as usize + 1, NO_PIPE);
+            each(c.keys, |key| {
+                pipes[first + usize::from(key) - low as usize] = next;
+                next += 1;
+            });
+            let rank = &organ.ranks[usize::from(c.ranks[0].0)];
+            let mut power = [0.0; REACH];
+            for &(r, up) in &c.ranks {
+                let part = octaves(&organ.ranks[usize::from(r)], up, rate);
+                power.iter_mut().zip(part).for_each(|(sum, p)| *sum += p);
+            }
+            ranks.push(RankAt {
+                keys: c.keys,
+                first: first as u32,
+                low: low as u8,
+                chest: rank.chest,
+                wind: rank.wind,
+                level: 1.0, // its pipes' levels hold its ranks'
+                carries: carries(&power),
+                power,
+            });
         }
         let ticks = rate / TICK as f32;
         let idle = |i| Voice {
@@ -302,8 +378,11 @@ impl Engine {
             sounding: vec![0; ranks.len()],
             wanted: vec![0; ranks.len()],
             spared: vec![0; ranks.len()],
+            heard: vec![0.0; ranks.len()],
+            order: (0..ranks.len() as u16).collect(),
             resolved: Default::default(),
             ranks,
+            plays,
             pipes,
             voices: (0..VOICES as u32).map(idle).collect(),
             active: 0,
@@ -347,8 +426,8 @@ impl Engine {
         self.active
     }
     /// Keep at most `limit` pipes (0: as many as there are voices). Past it, the next [`Engine::follow`] fades the quietest
-    /// released pipes, then held keys' last ranks, each key as many. A key played or lifted later, not a higher limit,
-    /// brings those back.
+    /// released pipes, then the ranks least heard among what is held, on every key alike; each key keeps a pipe while there
+    /// are as many. A key played or lifted later, not a higher limit, brings those back.
     pub fn set_limit(&mut self, limit: usize) {
         self.limit = if limit == 0 { VOICES } else { limit.min(VOICES) };
         self.over = self.pipes().count() > self.limit;
@@ -383,9 +462,14 @@ impl Engine {
             None => self.controls.drawn,
         }
     }
-    /// The pipes asked for on rank `rank`, a bit a key.
+    /// The pipes asked for on rank `rank`, a bit a key, those a compound sounds for it too.
     pub fn sounding(&self, rank: usize) -> u128 {
-        self.sounding.get(rank).copied().unwrap_or(0)
+        let Some(spec) = self.organ.ranks.get(rank) else { return 0 };
+        let compass = u128::MAX >> (127 - spec.high) & u128::MAX << spec.low;
+        let compounds = self.modeled.compounds.iter().zip(&self.sounding[self.organ.ranks.len()..]);
+        let parts = compounds.flat_map(|(c, keys)| c.ranks.iter().map(move |&(r, up)| (r, shift(*keys, up))));
+        let parts = parts.filter(|(r, _)| usize::from(*r) == rank).fold(0, |all, (_, keys)| all | keys);
+        self.sounding[rank] | parts & compass
     }
 
     /// Every pipe and tail ends now, the keys are up, and the wind is at rest. The controls stay.
@@ -477,36 +561,50 @@ impl Engine {
             held[d] |= keys;
         }
         // couplers read the keys the player holds, not the ones other couplers add
-        let mut keys = held;
+        let mut routes = [Route::default(); ROUTES];
+        let mut count = 0;
+        let mut route = |from: usize, to: usize, shift, keys| {
+            routes[count] = Route { from: from as u8, to: to as u8, shift, keys };
+            count += 1;
+        };
         let drawn = |slot: u8| registration.couplers >> slot & 1 != 0;
-        for c in organ.couplers.iter().filter(|c| c.to.is_none() && drawn(c.slot)) {
-            keys[usize::from(c.from)] = 0;
+        for d in 0..organ.divisions.len() {
+            let off = |c: &Coupler| c.to.is_none() && usize::from(c.from) == d && drawn(c.slot);
+            if !organ.couplers.iter().any(off) {
+                route(d, d, 0, u128::MAX);
+            }
         }
         for c in organ.couplers.iter().filter(|c| drawn(c.slot)) {
             if let Some(to) = c.to {
-                keys[usize::from(to)] |= shift(held[usize::from(c.from)], c.shift);
+                route(c.from.into(), to.into(), c.shift, u128::MAX);
             }
         }
         let division = |id: &str| organ.divisions.iter().position(|d| d.id == id);
-        let great = division("great").map_or(0, |d| held[d]);
-        if great != 0 {
+        if let Some((from, great)) = division("great").map(|d| (d, held[d])).filter(|g| g.1 != 0) {
             let bass = (self.controls.bass_coupler, "pedal", great.trailing_zeros());
             let melody = (self.controls.melody_coupler, "swell", great.ilog2());
             for (_, to, key) in [bass, melody].into_iter().filter(|c| c.0) {
                 if let Some(to) = division(to) {
-                    keys[to] |= 1 << key;
+                    route(from, to, 0, 1 << key);
                 }
             }
         }
+        let routes = &routes[..count];
+        let mut keys = [0u128; DIVISIONS];
+        for r in routes {
+            keys[usize::from(r.to)] |= shift(held[usize::from(r.from)] & r.keys, r.shift);
+        }
         self.wanted.fill(0);
-        for stop in organ.stops.iter().filter(|s| registration.stops.has(usize::from(s.slot))) {
-            for &(rank, up) in &stop.ranks {
-                let rank = usize::from(rank);
-                self.wanted[rank] |= shift(keys[usize::from(stop.division)], up) & self.ranks[rank].keys;
+        for (stop, plays) in organ.stops.iter().zip(&self.plays) {
+            if registration.stops.has(usize::from(stop.slot)) {
+                for &(rank, up) in plays {
+                    let rank = usize::from(rank);
+                    self.wanted[rank] |= shift(keys[usize::from(stop.division)], up) & self.ranks[rank].keys;
+                }
             }
         }
         self.over = false;
-        let asked = self.trim();
+        let asked = self.trim(&registration, routes, held);
         // ends first: they free voices
         for rank in 0..self.wanted.len() {
             let spared = self.spared[rank];
@@ -524,35 +622,88 @@ impl Engine {
         self.cut = false;
     }
 
-    /// Moves the pipes wanted past `limit` to `spared`, and gives how many stay: each played key keeps its first ranks, as
-    /// many as any other, and what sounds beside the played keys (a mixture's upper pipes, an octave coupler's) goes first.
-    /// shortcut: a stop that only sounds other keys than the played ones goes first too, though it may be a key's only
-    /// one; follow each pipe's own key if organs built so meet low limits
-    fn trim(&mut self) -> usize {
+    /// Moves the pipes wanted past `limit` to `spared`, and gives how many stay: first the most heard pipe of every key of
+    /// every division, by whatever way it sounds; then rank after rank, the most heard first, each on every played key. What
+    /// sounds beside the played keys (an octave coupler's pipes) comes last.
+    fn trim(&mut self, registration: &Registration, routes: &[Route], held: [u128; DIVISIONS]) -> usize {
         self.spared.fill(0);
         let asked = self.wanted.iter().map(|keys| keys.count_ones() as usize).sum::<usize>();
         if asked <= self.limit {
             return asked;
         }
+        self.rate_ranks();
         core::mem::swap(&mut self.wanted, &mut self.spared);
+        let organ = &self.organ;
+        let (wanted, spared, heard) = (&mut self.wanted, &mut self.spared, &self.heard);
         let mut room = self.limit;
-        let played = self.held.iter().fold(0, |all, keys| all | keys);
-        for of in [played, !played] {
-            while room > 0 && self.spared.iter().any(|keys| keys & of != 0) {
-                // one more rank of every key that has one
-                let mut had = !of;
-                for (wanted, spared) in self.wanted.iter_mut().zip(&mut self.spared) {
-                    let mut next = *spared & !had;
-                    while next.count_ones() as usize > room {
-                        next &= next - 1;
-                    }
-                    had |= next;
-                    room -= next.count_ones() as usize;
-                    (*wanted, *spared) = (*wanted | next, *spared & !next);
+        // as many of rank `rank`'s `keys` as there is room for
+        let mut keep = |rank: usize, keys: u128| {
+            let mut next = spared[rank] & keys;
+            while next.count_ones() as usize > room {
+                next &= next - 1;
+            }
+            room -= next.count_ones() as usize;
+            (wanted[rank], spared[rank]) = (wanted[rank] | next, spared[rank] & !next);
+            room > 0
+        };
+        let mut silent = held;
+        for r in routes {
+            loop {
+                let keys = shift(silent[usize::from(r.from)] & r.keys, r.shift);
+                if keys == 0 {
+                    break;
                 }
+                let drawn = |s: &Stop| s.division == r.to && registration.stops.has(usize::from(s.slot));
+                let plays = organ.stops.iter().zip(&self.plays).filter(|(s, _)| drawn(s)).flat_map(|(_, plays)| plays);
+                let sounds = plays.map(|&(rank, up)| (usize::from(rank), up));
+                let sounds = sounds.filter(|&(rank, up)| shift(keys, up) & self.ranks[rank].keys != 0);
+                let Some((rank, up)) = sounds.max_by(|a, b| heard[a.0].total_cmp(&heard[b.0])) else { break };
+                let pipes = shift(keys, up) & self.ranks[rank].keys;
+                keep(rank, pipes);
+                silent[usize::from(r.from)] &= !shift(shift(pipes, up.saturating_neg()), r.shift.saturating_neg());
+            }
+        }
+        let played = held.iter().fold(0, |all, keys| all | keys);
+        for keys in [played, !played] {
+            if !self.order.iter().all(|&rank| keep(rank.into(), keys)) {
+                break;
             }
         }
         self.limit
+    }
+
+    /// How much each rank asked for is heard in all of it, and the ranks in that order.
+    ///
+    /// An octave's loudness goes with the 0.3rd power of the sound in it (Stevens), and each pipe has the share of it that
+    /// it has of the power. So a soft string in the octaves of the Principals and reeds counts for little, a mixture or a
+    /// pedal's 16', with an octave almost to itself, for much. A pure tone counts for less again ([`carries`]).
+    /// shortcut: a sampled rank counts by its level, as if every recording were as loud as a modeled pipe; measure the
+    /// recordings if hybrid organs shed the wrong ranks
+    fn rate_ranks(&mut self) {
+        let mut all = [1e-9f32; OCTAVES];
+        // its lowest octave's place in `all`, and what its swell box leaves of its power
+        let at = |keys: u128, rank: &RankAt, organ: &Organ, enclosures: &[EnclosureNow]| {
+            let middle = (keys.trailing_zeros() + keys.ilog2()) / 2;
+            let level =
+                organ.chests[usize::from(rank.chest)].enclosure.map_or(1.0, |e| enclosures[usize::from(e)].level);
+            (middle as usize / 12, level * level)
+        };
+        let ranks = || self.ranks.iter().zip(&self.wanted).enumerate().filter(|(_, (_, keys))| **keys != 0);
+        for (_, (rank, &keys)) in ranks() {
+            let (octave, box_) = at(keys, rank, &self.organ, &self.enclosures);
+            all[octave..].iter_mut().zip(rank.power).for_each(|(sum, p)| *sum += p * box_);
+        }
+        let loudness = all.map(|power| Real::exp2(-0.7 * Real::log2(power)));
+        self.heard.fill(0.0);
+        for (i, (rank, &keys)) in ranks() {
+            let (octave, box_) = at(keys, rank, &self.organ, &self.enclosures);
+            let own: f32 = loudness[octave..].iter().zip(rank.power).map(|(l, p)| l * p * box_).sum();
+            let own = own * rank.carries;
+            // what sounds already stays rather than give its place to a rank heard as much
+            self.heard[i] = own * if self.sounding[i] != 0 { 1.25 } else { 1.0 };
+        }
+        let heard = &self.heard;
+        self.order.sort_unstable_by(|&a, &b| heard[usize::from(b)].total_cmp(&heard[usize::from(a)]).then(a.cmp(&b)));
     }
 
     /// Fades the quietest released pipes until at most `most` of them sound on.
@@ -560,7 +711,7 @@ impl Engine {
         let mut released = [(0.0f32, 0u16); VOICES];
         let mut count = 0;
         for (i, v) in self.voices[..self.top].iter().enumerate().filter(|(_, v)| v.on && !v.held && !v.cut) {
-            released[count] = (v.envelope, i as u16);
+            released[count] = (v.envelope * (v.level[0] + v.level[1]), i as u16);
             count += 1;
         }
         if count > most {
@@ -585,10 +736,12 @@ impl Engine {
         let place = self.place(rank, key);
         let pipe = self.pipes[place];
         let silence = self.now - self.ended[place];
-        let spec = &organ.ranks[rank];
+        let at = &self.ranks[rank];
         let voice = &mut self.voices[v];
-        let sound = match spec.source {
-            Source::Modeled(_) => {
+        // a compound has no rank of its own in the organ, and is modeled
+        let sampled = organ.ranks.get(rank).filter(|r| matches!(r.source, Source::Sampled(_)));
+        let sound = match sampled {
+            None => {
                 let p = &self.modeled.pipes[pipe as usize];
                 // pipes of one key start nearly together: started anywhere, two stops could cancel for seconds
                 let phase = (voice.random.next() * 0.17 * 4_294_967_296.0) as i32 as u32;
@@ -596,7 +749,7 @@ impl Engine {
                 let spoken = if p.reed { 0.6 } else { 0.0 };
                 Sound::Modeled(Modeled { pipe, phase, spoken, chiff: p.chiff, band: [0.0; 2], drift: 0.0 })
             }
-            Source::Sampled(_) => {
+            Some(_) => {
                 let p = &self.sampled[pipe as usize];
                 let Some(attack) = p.attack(silence) else { return };
                 let which = p.attacks.iter().position(|a| core::ptr::eq(a, attack)).unwrap_or(0);
@@ -604,26 +757,25 @@ impl Engine {
                 Sound::Sampled(Sampled { pipe, attack: which as u8, main, tail: None, left: 1.0 })
             }
         };
-        let own = match &sound {
-            Sound::Modeled(m) => self.modeled.pipes[m.pipe as usize].level * PIPE_LEVEL,
-            Sound::Sampled(s) => self.sampled[s.pipe as usize].level,
+        let (own, (airflow, sides)) = match sampled {
+            None => {
+                let p = &self.modeled.pipes[pipe as usize];
+                (p.level * PIPE_LEVEL, (p.airflow, p.sides))
+            }
+            Some(rank) => (self.sampled[pipe as usize].level, pipe::place(rank, key)),
         };
-        let level = gain(spec.level) * own;
-        // odd and even keys stand on either side, the lowest pipes the furthest out
-        let side = if key.is_multiple_of(2) { -spec.spread } else { spec.spread };
-        let pan = side * (1.0 - f32::from(key) / 160.0);
+        let level = at.level * own;
         self.active += usize::from(!voice.on);
         voice.on = true;
         voice.held = true;
         voice.cut = false;
         voice.rank = rank as u16;
         voice.key = key;
-        voice.chest = spec.chest;
-        voice.bus = organ.chests[usize::from(spec.chest)].enclosure.unwrap_or(OPEN);
-        let pitch = f32::from(key) + 12.0 * Real::log2(8.0 / spec.footage);
-        voice.airflow = spec.wind.airflow * Real::exp2((60.0 - pitch) / 24.0).clamp(0.25, 4.0);
-        voice.wind = spec.wind;
-        voice.level = [level * Real::sqrt(1.0 - pan), level * Real::sqrt(1.0 + pan)];
+        voice.chest = at.chest;
+        voice.bus = organ.chests[usize::from(at.chest)].enclosure.unwrap_or(OPEN);
+        voice.airflow = airflow;
+        voice.wind = at.wind;
+        voice.level = sides.map(|side| level * side);
         voice.envelope = if matches!(sound, Sound::Sampled(_)) { 1.0 } else { 0.0 };
         voice.started = self.now;
         voice.sound = sound;
@@ -1025,6 +1177,40 @@ fn lanes<T>(mut f: impl FnMut(usize) -> T) -> [T; LANES] {
 fn shutters(level: f32, shelf: f32, position: f32) -> (f32, f32) {
     let closed = 1.0 - position;
     (gain(level * closed), gain(shelf * closed))
+}
+
+/// The power of a pipe from the middle of `rank`, played `up` semitones above its key, by octave from two below its key's.
+fn octaves(rank: &Rank, up: i8, rate: f32) -> [f32; REACH] {
+    let key = rank.low + (rank.high - rank.low) / 2;
+    let mut power = [0.0; REACH];
+    let mut add = |harmonic: usize, p: f32| {
+        // a hair up, so that an octave's first harmonic never falls to the one below
+        let octave = Real::log2(harmonic as f32 * 8.0 / rank.footage) + f32::from(up) / 12.0 + 2.01;
+        power[(octave.max(0.0) as usize).min(REACH - 1)] += p;
+    };
+    match &rank.source {
+        Source::Modeled(voicing) => {
+            let amps = pipe::voice(rank, voicing, key, 0, rate).amps;
+            let whole: f32 = amps.iter().map(|a| a.1 * a.1).sum::<f32>().max(1e-9);
+            let level = gain(2.0 * rank.level) / whole;
+            amps.iter().zip(1..).for_each(|(a, h)| add(h, level * a.1 * a.1));
+        }
+        Source::Sampled(pipes) => {
+            let level = rank.level + pipes.iter().map(|p| p.level).sum::<f32>() / pipes.len() as f32;
+            // a Principal's harmonics, near enough
+            (1..=8usize).for_each(|h| add(h, gain(2.0 * level) / (h * h) as f32));
+        }
+    }
+    power
+}
+
+/// How well a pipe carries in a full organ, 0.25 to 0.5, by the part of its power outside its strongest octave. A flute has
+/// next to none and melts into the Principals' first harmonics; from a Principal's quarter up, a pipe is heard for itself.
+/// By rule, set by the order in which the built-in organ and the chapel ones then give up their stops.
+fn carries(power: &[f32; REACH]) -> f32 {
+    let whole: f32 = power.iter().sum();
+    let strongest = power.iter().fold(0.0f32, |m, p| m.max(*p));
+    (1.25 - strongest / whole.max(1e-30)).clamp(0.25, 0.5)
 }
 
 /// Keys moved up by `by` semitones; what leaves the keyboard is gone.

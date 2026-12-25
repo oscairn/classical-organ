@@ -69,6 +69,17 @@ ids.
 A pipe that several stops or couplers ask for sounds once, as in an organ. Couplers take the keys that are played, not
 the ones another coupler adds.
 
+A stop of two or more modeled ranks whose pipes are in tune with each other (a mixture, a cornet, a sesquialtera) sounds
+as **one pipe a key**, so a Mixture IV costs what a Principal does. That needs nothing in the document. The ranks must be
+of one `kind`, chest and `wind`; on every key their pitches must be different whole multiples of one frequency, within 2.5
+cents (a celeste's are not, and it stays two pipes); and no other stop may play them, unless it plays the same list. Each
+harmonic is as loud as its own rank has it. What the one pipe does not have is what the ranks do to each other and apart:
+
+- they do not beat against each other: harmonics that fall together have their mean level;
+- they come to speech, wander and die away together, at the mean of the ranks' times, and share one noise;
+- all the harmonics stand at one place between left and right, with the ranks' level on either side;
+- a rank that a stop plays at several `shift`s does not share a pipe between two keys.
+
 ### Ranks
 
 `id`; `source`, `modeled` or `sampled`; `footage`, 8 for a rank that sounds the key's own pitch; `low` and `high`, its
@@ -125,6 +136,10 @@ in-memory budget.
 
 - A model's samples are held in memory whole, at most 128 MiB of them.
 - A release joins its loop with a short crossfade, not matched in phase.
-- At most 1024 pipes sound at once. Past that, the quietest that is dying away gives its place.
+- At most 1024 pipes sound at once, or fewer if the host sets a limit (`oscairn.voice-budget`). Past that, the quietest
+  of those dying away go first. Then whole ranks go, the ones least heard in what is played: soft flutes, strings and
+  celestes before Principals, mixtures, reeds and the pedal's 16'. How much a rank is heard is worked out from its
+  `level`, `harmonics` and `footage` and its swell box; a sampled rank counts by its `level`. Each key of each division
+  keeps at least one pipe while there are as many, and the pipes of an octave coupler go before those of the played keys.
 - A stop plays each of its ranks at one interval. A mixture that breaks back is made of ranks that each cover a part of
   the keyboard, as in the [chapel organs](chapel-organs.md).

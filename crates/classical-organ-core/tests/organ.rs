@@ -444,12 +444,16 @@ fn the_crescendo_adds_the_models_steps_over_what_is_drawn() {
     // and it is heard, louder step by step
     e.controls.tutti = false;
     draw(&mut e, &[]);
-    press(&mut e, GREAT, &[48, 55, 60, 64]);
     let mut loud = vec![];
     for step in [2, 6, 11, 15] {
         e.controls.crescendo = step as f32 / steps as f32;
-        render(&mut e, 24000);
-        loud.push(db(rms(&render(&mut e, 24000).0)));
+        // unisons beat, slowly: over a few chords, a step is not hidden by where they are
+        let chords = (0..6).flat_map(|up| {
+            e.held[GREAT] = keys(&[48, 55, 60, 64]) << up;
+            render(&mut e, 24000);
+            render(&mut e, 24000).0
+        });
+        loud.push(db(rms(&chords.collect::<Vec<_>>())));
     }
     assert!(loud.windows(2).all(|w| w[1] > w[0] + 0.5), "{loud:?}");
 }
@@ -634,9 +638,10 @@ fn a_struck_pipe_dies_away_under_its_key() {
 
 #[test]
 fn the_built_in_organs_waves_fit_in_little_memory() {
-    // 16-bit and as short as each pipe's harmonics allow: about a ninth of two 1027-frame float waves a pipe
+    // 16-bit and as short as each pipe's harmonics allow: about a ninth of two 1027-frame float waves a pipe; the
+    // mixture's are longer, one for the three pipes of a key
     let e = built_in();
-    assert!(e.bytes().0 < 1_200_000, "{} bytes", e.bytes().0);
+    assert!(e.bytes().0 < 1_300_000, "{} bytes", e.bytes().0);
 }
 
 #[test]

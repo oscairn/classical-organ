@@ -41,6 +41,9 @@ fn playing_allocates_nothing() {
         e.controls.bass_coupler = i % 11 > 4;
         e.controls.melody_coupler = i % 13 > 6;
         e.controls.shoes[0] = (i % 100) as f32 / 100.0;
+        if i % 50 == 0 {
+            e.set_limit([0, 40, 5][i / 50 % 3]);
+        }
         if i == 2000 {
             e.silence();
         }

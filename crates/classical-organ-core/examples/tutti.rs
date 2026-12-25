@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Times the built-in organ on full Tutti at 48 kHz: one key, four keys, a 10-note chord and pedal, then more keys until
-//! 512 and 1024 pipes sound, for blocks of 64 and 128 samples. Each case starts from silence and times every block of the first 100 ms
-//! (the attack), the next second (held) and the 100 ms after the keys are let go (the release), the worst block of
-//! all beside. `cargo run --release --example tutti`
+//! Times the built-in organ, or the model it is given, on full Tutti at 48 kHz: one key, four keys, a 10-note chord and
+//! pedal, then more keys until 512 and 1024 pipes sound, for blocks of 64 and 128 samples. Each case starts from silence
+//! and times every block of the first 100 ms (the attack), the next second (held) and the 100 ms after the keys are let
+//! go (the release), the worst block of all beside. `cargo run --release --example tutti [model.json]`
 use std::sync::Arc;
 use std::time::Instant;
 
+use classical_organ_core::document::BUILT_IN;
 use classical_organ_core::{Engine, Organ};
 
 const RATE: f32 = 48000.0;
 const CHORD: [u8; 10] = [36, 48, 52, 55, 60, 64, 67, 72, 76, 79];
 
 fn main() {
-    let organ = Arc::new(Organ::built_in());
+    let text = std::env::args().nth(1).map_or(BUILT_IN.to_owned(), |path| std::fs::read_to_string(path).unwrap());
+    let organ = Arc::new(Organ::read(&text).unwrap());
     let mut e = Engine::new(organ, vec![], RATE).unwrap();
     println!("| case | block | pipes | attack us | held us | release us | worst block us | worst, % of block |");
     println!("|---|---|---|---|---|---|---|---|");
