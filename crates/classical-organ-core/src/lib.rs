@@ -4,6 +4,7 @@
 //! - [`document`]: a model document (`model.json`), read and checked into an [`Organ`].
 //! - [`registration`]: which stops, couplers and tremulants are drawn, as bit sets.
 //! - [`pipe`]: modeled pipes, their waves summed when an organ is prepared.
+//! - `compound`: the mixtures and cornets whose ranks sound as one pipe a key.
 //! - [`prepared`]: an organ's modeled pipes at one rate, shared by the engines that play them.
 //! - [`sampled`]: sampled pipes: attacks, several loops, releases by hold time.
 //! - [`engine`]: keys to pipes, pipes to sound: couplers, wind, tremulants, enclosures.
@@ -17,6 +18,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+mod compound;
 pub mod document;
 pub mod engine;
 mod lanes;
