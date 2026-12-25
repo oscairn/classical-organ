@@ -10,6 +10,7 @@ against published builds.
 ## Versions covered
 
 - `0.1.0`: initial release (built-in modeled Oscairn classical organ; `oscairn-plugin` CLAP state).
+- `0.2.0`: v0.2.0 release (built-in modeled Oscairn classical organ; `oscairn-plugin` CLAP state).
 
 ## The files
 
