@@ -1179,9 +1179,10 @@ fn shutters(level: f32, shelf: f32, position: f32) -> (f32, f32) {
     (gain(level * closed), gain(shelf * closed))
 }
 
-/// The power of a pipe from the middle of `rank`, played `up` semitones above its key, by octave from two below its key's.
+/// The power of a pipe a quarter up `rank`, played `up` semitones above its key, by octave from two below its key's. From
+/// the middle up, a small Principal's pipes are nearly as pure as a flute's, and would pass for one.
 fn octaves(rank: &Rank, up: i8, rate: f32) -> [f32; REACH] {
-    let key = rank.low + (rank.high - rank.low) / 2;
+    let key = rank.low + (rank.high - rank.low) / 4;
     let mut power = [0.0; REACH];
     let mut add = |harmonic: usize, p: f32| {
         // a hair up, so that an octave's first harmonic never falls to the one below
@@ -1204,13 +1205,13 @@ fn octaves(rank: &Rank, up: i8, rate: f32) -> [f32; REACH] {
     power
 }
 
-/// How well a pipe carries in a full organ, 0.25 to 0.5, by the part of its power outside its strongest octave. A flute has
-/// next to none and melts into the Principals' first harmonics; from a Principal's quarter up, a pipe is heard for itself.
+/// How well a pipe carries in a full organ, 0.2 to 0.5, by the part of its power outside its strongest octave. A flute has
+/// next to none and melts into the Principals' first harmonics; from a Principal's sixth up, a pipe is heard for itself.
 /// By rule, set by the order in which the built-in organ and the chapel ones then give up their stops.
 fn carries(power: &[f32; REACH]) -> f32 {
     let whole: f32 = power.iter().sum();
     let strongest = power.iter().fold(0.0f32, |m, p| m.max(*p));
-    (1.25 - strongest / whole.max(1e-30)).clamp(0.25, 0.5)
+    (0.1 + 2.5 * (1.0 - strongest / whole.max(1e-30))).clamp(0.2, 0.5)
 }
 
 /// Keys moved up by `by` semitones; what leaves the keyboard is gone.

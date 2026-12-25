@@ -5,10 +5,11 @@
     chapel_models.py
 
 The stop lists, couplers and, where the maker or the church published them, the General pistons are transcribed from the
-sources docs/chapel-organs.md names. The voicing is our own, by rule: no instrument was recorded or measured. A stop's
+sources docs/chapel-organs.md names. The voicing is our own, by rule, from recordings of other pipes: none of these consoles was recorded or measured. A stop's
 slot is its place in the list and saved sounds follow it, so a stop is never moved, only added at the end.
 """
 import json
+import math
 import os
 import re
 import unicodedata
@@ -18,30 +19,88 @@ PREFIX = 'org.oscairn.classical-organ.'
 DIVISIONS = ('great', 'swell', 'pedal')
 
 
-def tail(levels, step, count):
-    """`levels`, then `step` dB down for each next harmonic, `count` in all."""
-    return levels + [round(levels[-1] - step * (i + 1), 1) for i in range(count - len(levels))]
+def derived(base, step=0.0, even=0.0, odd=0.0):
+    """`base` with each next harmonic `step` dB softer still, and the even ones and the odd ones above the first moved. What
+    ends up under -70 dB at the top is left out: it is not heard, and longer waves cost cache."""
+    out = {}
+    for pitch, levels in base.items():
+        levels = [round(db - step * h + ((even if h % 2 else odd) if h else 0), 1) for h, db in enumerate(levels)]
+        while levels[-1] < -70:
+            levels.pop()
+        out[pitch] = levels
+    return out
 
 
-# Each harmonic's level in dB at the keys 36, 66 and 96.
+def between(a, b):
+    """Halfway from one family to another, as far as both have harmonics."""
+    return {pitch: [round((x + y) / 2, 1) for x, y in zip(a[pitch], b[pitch])] for pitch in a}
+
+
+# Each harmonic's level in dB, by the pitch the pipe sounds (as a key of an 8' rank), so a 2' pipe has the voice of the 8'
+# pipe two octaves up. Measured on recorded pipes and smoothed over neighbouring pipes and harmonics; docs/chapel-organs.md
+# names the recordings and says which families and pitches are ours.
+PRINCIPAL = {
+    42: [0, -1, -15, -18, -25, -29, -32, -34, -36, -39, -42, -45, -48, -52, -56, -59, -62, -65],
+    54: [0, -6, -18, -21, -25, -28, -31, -34, -39, -44, -48, -52, -55, -58, -61, -63, -66],
+    66: [0, -8, -15, -20, -27, -29, -33, -38, -43, -48, -53, -56, -59, -61, -63, -66],
+    78: [0, -11, -18, -22, -30, -35, -40, -45, -50, -54, -58, -62, -66],
+    90: [0, -18, -22, -32, -43, -50, -57, -64],
+    102: [0, -23, -28, -40, -53, -62],
+}
+FLUTE = {
+    42: [0, -14, -19, -26, -32, -38, -44, -49, -54, -58, -62],
+    54: [0, -16, -21, -27, -33, -40, -46, -51, -55, -59, -63],
+    66: [0, -23, -24, -31, -37, -43, -50, -55, -60, -65],
+    78: [0, -21, -24, -32, -41, -48, -55, -60, -64],
+    90: [0, -20, -26, -37, -47, -56, -62],
+    102: [0, -20, -32, -47, -60],
+}
+STOPPED = {
+    42: [0, -38, -9, -38, -24, -42, -32, -42, -48, -53, -50, -54, -54, -58],
+    54: [0, -46, -14, -48, -33, -52, -47, -58, -62, -66],
+    66: [0, -42, -22, -50, -50, -56, -62, -66],
+    78: [0, -38, -20, -46, -50, -50, -60, -62, -66],
+    90: [0, -34, -24, -47, -46, -60, -64],
+    102: [0, -38, -24, -52, -46],
+}
+STRING = {
+    54: [0, 4, 2, -4, -10, -15, -18, -21, -23, -24, -26, -29, -32, -36, -40, -44, -47, -50, -54, -57, -59, -61, -63, -65],
+    66: [0, -1, -4, -10, -16, -21, -25, -28, -31, -35, -38, -40, -43, -46, -48, -50, -52, -54, -56, -57, -59, -61, -63, -65],
+    78: [0, -6, -15, -19, -25, -29, -33, -37, -41, -45, -49, -53, -58, -62, -65],
+    90: [0, -9, -19, -22, -27, -33, -41, -48, -55, -62],
+    102: [0, -12, -24, -32, -41, -52],
+}
+TRUMPET = {
+    42: [0, 10, 10, 9, 7, 7, 8, 6, 3, 0, -3, -6, -7, -9, -10, -12, -13, -15, -17, -19, -21, -22, -23, -24, -24, -24, -25, -25, -26,
+         -26, -27, -28, -29, -30, -31, -32, -33, -34, -35, -36, -38, -40, -42, -44, -46, -48],
+    54: [0, -4, -3, -6, -5, -5, -7, -10, -13, -17, -21, -24, -27, -29, -31, -33, -35, -37, -39, -41, -42, -43, -44, -45, -46, -47,
+         -48, -49, -50, -51, -52, -53, -54, -55, -56, -57, -58],
+    66: [0, -6, -6, -9, -9, -11, -16, -23, -29, -34, -36, -38, -40, -42, -44, -46, -48, -50, -52, -54, -56, -58, -60],
+    78: [0, -2, -4, -9, -15, -23, -31, -37, -43, -48, -52, -55, -58, -61],
+    90: [0, -1, -15, -24, -30, -35, -41, -47, -53, -60],
+    102: [0, -3, -21, -32, -40, -48],
+}
+OBOE = {
+    42: [0, 6, 10, 7, 4, 0, -1, -2, -4, -7, -12, -15, -18, -20, -21, -23, -24, -25, -26, -27, -28, -29, -30, -31, -32, -33, -34, -35,
+         -36, -37, -38, -39, -40, -42, -44, -46, -48],
+    54: [0, 2, 8, 4, 1, -3, -8, -13, -19, -25, -28, -30, -32, -34, -36, -38, -40, -42, -44, -46, -48, -50, -52, -54, -56, -58],
+    66: [0, 5, 8, 5, 0, -7, -15, -24, -30, -35, -37, -39, -41, -43, -45, -47, -49, -51, -53, -55, -57, -59],
+    78: [0, 3, 8, -2, -14, -22, -29, -35, -40, -44, -47, -50, -53, -56, -59],
+    90: [0, -2, -9, -20, -29, -35, -43, -51, -58],
+    102: [0, -5, -18, -30, -42],
+}
 HARMONICS = {
-    'principal': (tail([0, -4, -8, -12, -16, -20, -23, -26], 2.5, 24), tail([0, -6, -12, -18, -23, -28], 4, 14), [0, -9, -18, -28, -38]),
-    'flute': ([0, -12, -20, -30, -38, -46, -54], [0, -17, -28, -40, -52], [0, -24, -42]),
-    'stopped': ([0, -32, -12, -40, -23, -46, -32, -52, -42, -56, -50], [0, -36, -17, -44, -32, -54, -46], [0, -42, -28]),
-    'chimney': ([0, -26, -10, -30, -18, -34, -28, -44, -38], [0, -30, -14, -34, -26, -44, -40], [0, -36, -26]),
-    'hybrid': (tail([0, -5, -11, -17, -22, -27], 4, 14), tail([0, -8, -16, -24], 6, 8), [0, -14, -28]),
-    'string': (tail([0, 0, -1, -3, -5, -7, -9, -11, -13], 1.7, 36), tail([0, -2, -5, -8, -12, -16], 3, 20), [0, -5, -12, -20, -28, -36]),
-    'trumpet': (tail([0, 2, 4, 5, 5, 4, 3, 2, 0, -2, -4], 1.4, 56), tail([0, 2, 2, 0, -3, -6, -9], 2.2, 28), [0, -3, -8, -14, -21, -28]),
-    'trombone': (tail([0, 3, 5, 6, 6, 5, 4, 3, 1, 0, -2], 1.2, 64), tail([0, 2, 3, 1, -1, -4], 2, 40), [0, -3, -8, -14, -21, -28]),
-    'tuba': (tail([0, 3, 4, 4, 3, 1, -1, -4], 2.5, 32), tail([0, 1, 0, -3, -7, -11], 3.5, 18), [0, -5, -12, -20, -29]),
-    'horn': (tail([0, 1, -1, -4, -8, -12], 4, 18), tail([0, -3, -8, -14, -20], 6, 9), [0, -8, -18, -28]),
-    'oboe': (tail([0, 3, 6, 8, 8, 6, 3, 0, -3, -6], 2, 44), tail([0, 4, 3, -1, -6, -11], 3, 22), [0, -4, -12, -20, -30]),
-    'cromorne': ([0, -14, 2, -12, 0, -14, -4, -18, -9, -22, -14, -26, -19, -30, -24, -34, -29, -39, -34],
-                 [0, -16, -1, -16, -6, -22, -14, -28, -22, -34, -30], [0, -20, -10, -28, -24]),
-    'vox': ([-6, -3, 0, 0, -2, -6, -10, -12, -12, -13, -16, -20, -24, -28, -33, -38], [0, 0, -4, -10, -14, -18, -20, -24, -28, -34], [0, -8, -16, -26]),
-    # an octave below the note, whose second harmonic it is: a tube's partials are near 2 : 3 : 4 : 5
-    'chime': ([-34, 0, -3, -8, -13, -20, -19, -28], [-36, 0, -6, -13, -20, -30], [-40, 0, -14]),
-    'harp': ([0, -18, -14, -30, -28], [0, -24, -22], [0, -34]),
+    'principal': PRINCIPAL, 'flute': FLUTE, 'stopped': STOPPED, 'string': STRING, 'trumpet': TRUMPET, 'oboe': OBOE,
+    # by rule: a chimney lets more of the harmonics through, a tapered pipe stands between a flute and a string
+    'chimney': derived(STOPPED, even=8, odd=3),
+    'hybrid': between({k: v for k, v in FLUTE.items() if k in STRING}, STRING),
+    'trombone': derived(TRUMPET, 0.4), 'tuba': derived(TRUMPET, 1.5), 'horn': derived(TRUMPET, 3),
+    # a cylindrical tube, stopped at the reed, favours the odd harmonics
+    'cromorne': derived(TRUMPET, 0.5, even=-14),
+    'vox': {36: [-6, -3, 0, 0, -2, -6, -10, -12, -12, -13, -16, -20, -24, -28, -33, -38], 66: [0, 0, -4, -10, -14, -18, -20, -24, -28, -34], 96: [0, -8, -16, -26]},
+    # an octave below the note (16'), whose second harmonic it is: a tube's partials are near 2 : 3 : 4 : 5
+    'chime': {24: [-34, 0, -3, -8, -13, -20, -19, -28], 54: [-36, 0, -6, -13, -20, -30], 84: [-40, 0, -14]},
+    'harp': {36: [0, -18, -14, -30, -28], 66: [0, -24, -22], 96: [0, -34]},
 }
 REEDS = {'trumpet', 'trombone', 'tuba', 'horn', 'oboe', 'cromorne', 'vox'}
 # family: level dB, speaking ms at key 36 and 96 (8'), chiff dB and ms, breath dB
@@ -49,8 +108,8 @@ SPEECH = {
     'principal': (0, (70, 12), (-26, 60, 15), -58), 'flute': (-1, (90, 18), (-21, 80, 20), -54),
     'stopped': (-1, (90, 18), (-19, 80, 20), -54), 'chimney': (-1, (85, 17), (-19, 80, 20), -54),
     'hybrid': (-4, (110, 22), (-25, 90, 20), -57), 'string': (-6, (150, 30), (-28, 110, 25), -56),
-    'trumpet': (1, (35, 8), None, None), 'trombone': (1, (35, 8), None, None), 'tuba': (4, (35, 8), None, None),
-    'horn': (-1, (45, 10), None, None), 'oboe': (-4, (35, 8), None, None), 'cromorne': (-4, (30, 8), None, None),
+    'trumpet': (-1, (35, 8), None, None), 'trombone': (0, (35, 8), None, None), 'tuba': (3, (35, 8), None, None),
+    'horn': (-1, (45, 10), None, None), 'oboe': (-5, (35, 8), None, None), 'cromorne': (-5, (30, 8), None, None),
     'vox': (-6, (30, 8), None, None), 'chime': (-2, (3, 2), None, None), 'harp': (-4, (6, 3), None, None),
 }
 # dB by footage for a flue in a chorus
@@ -91,8 +150,8 @@ class Organ:
         scale = (feet / 8) ** 0.5
         over = lambda a, b: [[36, round(max(1.0, a * scale), 1)], [96, round(max(1.0, b * scale), 1)]]
         dark = self.style['dark'] * (0.5 if family in REEDS else 1)
-        curves = [[k, [round(db - dark * h, 1) for h, db in enumerate(levels)]]
-                  for k, levels in zip((36, 66, 96), HARMONICS[family])]
+        shift = round(12 * math.log2(8 / feet))
+        curves = [[pitch - shift, levels] for pitch, levels in derived(HARMONICS[family], dark).items() if pitch >= shift]
         pipe = {'kind': 'reed' if family in REEDS else 'flue', 'harmonics': curves,
                 'speaking': {'ms': over(slow, fast), 'tilt': -3 if family in REEDS else -6}}
         if chiff:
@@ -142,12 +201,13 @@ class Organ:
         self.stops.append({'slot': len(self.stops), 'id': id_, 'name': name + mark, 'division': division, 'ranks': ranks})
 
     def mixture(self, id_, division, count, first, level):
+        # silvery over the chorus, not on top of it: under the Principals, the courses above the 1' still softer
         out = []
         blocks = [(36, self.high[division])] if division == 'pedal' else [(36, 47), (48, 59), (60, 71), (72, 83), (84, 96)]
         for i, feet in enumerate(COURSES):
             sounds = [b for n, b in enumerate(blocks) if max(first - n, 0) <= i < max(first - n, 0) + count]
             if sounds:
-                out.append(self.rank(f'{id_}-{len(out) + 1}', division, 'principal', feet, level - 8 - 1.5 * count, sounds[0][0], sounds[-1][1]))
+                out.append(self.rank(f'{id_}-{len(out) + 1}', division, 'principal', feet, level - (10 if feet >= 1 else 11.5) - 1.5 * count, sounds[0][0], sounds[-1][1]))
         return out
 
     def find(self, division, name):
@@ -229,7 +289,7 @@ def eval_feet(text):
 
 
 TWO_BOXES = (('Swell', ('swell',)), ('Great and Pedal', ('great', 'pedal')))
-OURS = 'The stop list is transcribed from published documents; the voicing is our own, by rule: no instrument was recorded or measured. Not made, endorsed or checked by {}.'
+OURS = 'The stop list is transcribed from published documents; the voicing is our own, by rule, from recorded pipes of other organs: this instrument was not recorded or measured. Not made, endorsed or checked by {}.'
 
 
 def rodgers_790c():

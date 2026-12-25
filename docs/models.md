@@ -95,7 +95,7 @@ A **modeled** rank has `pipe`:
 | --- | --- |
 | `kind` | `flue` or `reed`: a reed sounds almost whole at once and starts a little flat |
 | `harmonics` | `[key, [dB, ...]]` points: each harmonic's level from the first, at most 64 |
-| `speaking` | `ms`, the time to come to speech, and `tilt`, how much softer each next harmonic is until then, dB |
+| `speaking` | `ms`, the time to come to speech, and `tilt`, how much softer each next harmonic is until then, dB. A flue pipe speaks from its octave: its first harmonic starts 6 dB down, its second 6 dB up, its third 4 dB up, and the tilt goes on from there |
 | `chiff` | optional: the noise of the attack, `level` in dB and `ms` |
 | `breath` | optional: the noise of the sounding pipe, dB |
 | `detune` | cents off, for a celeste |

@@ -4,7 +4,7 @@ mod common;
 use std::sync::Arc;
 
 use classical_organ_core::document::{Source, BUILT_IN, BUILT_IN_ID};
-use classical_organ_core::{Controls, Engine, Organ, Registration, StopSet, STOPS};
+use classical_organ_core::{pipe, Controls, Engine, Organ, Registration, StopSet, STOPS};
 use common::*;
 
 fn rank(e: &Engine, id: &str) -> usize {
@@ -312,6 +312,58 @@ fn a_flue_pipe_chiffs_before_it_speaks_and_a_reed_does_not() {
     assert!(with.0 > 3.0 * with.1, "{with:?}");
     assert!(with.0 > 2.0 * without.0, "{with:?} {without:?}");
     assert_eq!(noise("gt-trumpet-8", GREAT, 1.0), noise("gt-trumpet-8", GREAT, 0.0));
+}
+
+/// Coming to speech, a flue pipe's octave and twelfth are ahead of its fundamental; a reed's are not.
+#[test]
+fn a_flue_pipe_speaks_from_its_octave_and_twelfth_and_a_reed_does_not() {
+    let mut e = built_in();
+    e.controls.chiff = 0.0;
+    // how much more of a harmonic, against the first, there is 10 to 30 ms after the key than later, dB
+    let mut ahead = |id: &str, n: f64| {
+        e.silence();
+        draw(&mut e, &[id]);
+        press(&mut e, GREAT, &[60]);
+        let (l, _) = render(&mut e, 72000);
+        let over = |x: &[f32]| db(level(x, 261.6256 * n, RATE)) - db(level(x, 261.6256, RATE));
+        over(&l[480..1440]) - over(&l[48000..])
+    };
+    for (stop, n) in [("gt-principal-8", 2.0), ("gt-principal-8", 3.0), ("gt-gamba-8", 2.0)] {
+        let by = ahead(stop, n);
+        assert!((3.0..12.0).contains(&by), "{stop} {n}: {by} dB");
+    }
+    let by = ahead("gt-trumpet-8", 2.0);
+    assert!(by < 0.5, "{by} dB");
+}
+
+/// Each pipe's upper harmonics stand at phases of their own, and its fundamental where every pipe's does: stops of one
+/// pitch must not cancel.
+#[test]
+fn pipes_differ_in_the_phases_of_their_harmonics_but_not_of_their_fundamentals() {
+    let organ = Organ::built_in();
+    let rank = organ.ranks.iter().find(|r| r.id == "gt-principal-8").unwrap();
+    let Source::Modeled(voicing) = &rank.source else { unreachable!() };
+    let sine = pipe::sine();
+    // the phase of harmonic `n` in the steady wave, in cycles
+    let phase = |seed: u32, n: usize| {
+        let mut waves = vec![];
+        let p = pipe::prepare(pipe::voice(rank, voicing, 48, seed, RATE), &sine, &mut waves);
+        let frames = 1 << p.bits;
+        let steady = &waves[frames + pipe::PAST..][..frames];
+        let sum = |f: fn(f64) -> f64| -> f64 {
+            // the wave starts a frame early
+            let at = |i: usize| std::f64::consts::TAU * n as f64 * (i as f64 - 1.0) / frames as f64;
+            steady.iter().enumerate().map(|(i, x)| f64::from(*x) * f(at(i))).sum()
+        };
+        sum(f64::cos).atan2(sum(f64::sin)) / std::f64::consts::TAU
+    };
+    for n in 2..=5 {
+        let all: Vec<f64> = (0..32).map(|seed| phase(seed, n)).collect();
+        let mean = |f: fn(f64) -> f64| all.iter().map(|p| f(p * std::f64::consts::TAU)).sum::<f64>() / 32.0;
+        assert!(mean(f64::cos).hypot(mean(f64::sin)) < 0.5, "harmonic {n} is spread over the cycle: {all:.2?}");
+        assert_eq!(phase(7, n), phase(7, n), "one pipe is the same each time");
+    }
+    assert!((0..32).all(|seed| phase(seed, 1).abs() < 0.001));
 }
 
 #[test]
