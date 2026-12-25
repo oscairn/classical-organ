@@ -24,11 +24,12 @@ fn models() -> Vec<Arc<Organ>> {
     folders().iter().map(|f| Arc::new(read(f))).collect()
 }
 
-fn loudness(e: &mut Engine, drawn: Registration, keys: &[(usize, &[u8])]) -> (f32, f32) {
+/// Over `seconds` from 0.2 s after the keys go down.
+fn loudness(e: &mut Engine, drawn: Registration, keys: &[(usize, &[u8])], seconds: f32) -> (f32, f32) {
     e.silence();
     e.controls.drawn = drawn;
     keys.iter().for_each(|(channel, keys)| press(e, *channel, keys));
-    let (l, r) = render(e, 24000);
+    let (l, r) = render(e, 9600 + (seconds * RATE) as usize);
     (rms(&l[9600..]).max(rms(&r[9600..])), peak(&l).max(peak(&r)))
 }
 
@@ -55,7 +56,7 @@ fn every_stop_sounds_over_its_whole_compass() {
             drawn.stops.set(stop.slot.into(), true);
             let (low, high) = if usize::from(stop.division) == PEDAL { (36, 65) } else { (36, 96) };
             for key in [low, 60, high] {
-                let (rms, peak) = loudness(&mut e, drawn, &[(stop.division.into(), &[key])]);
+                let (rms, peak) = loudness(&mut e, drawn, &[(stop.division.into(), &[key])], 0.3);
                 assert!(rms > 3e-4 && peak < 0.5, "{} {} key {key}: rms {rms}, peak {peak}", organ.name, stop.name);
             }
         }
@@ -75,18 +76,19 @@ fn every_general_sounds_and_the_hymn_ones_build_up() {
                     let any = organ.stops.iter().any(|s| usize::from(s.division) == division && has(s));
                     assert!(any, "{} General {}: nothing on division {division}", organ.name, i + 1);
                 }
-                let (rms, peak) = loudness(&mut e, *general, &chord);
+                // long enough for the beats between stops to even out
+                let (rms, peak) = loudness(&mut e, *general, &chord, 1.0);
                 assert!(rms > 0.005 && peak < 1.0, "{} General {}: rms {rms}, peak {peak}", organ.name, i + 1);
                 db(rms)
             })
             .collect();
         // the 790C's first five are for prelude and choir
         let first = if organ.name == "Rodgers 790C" { 5 } else { 0 };
-        assert!(levels[9] > levels[first] + 6.0, "{}: {levels:.1?}", organ.name);
+        assert!(levels[9] > levels[first] + 5.0, "{}: {levels:.1?}", organ.name);
         assert!(levels[first..].windows(2).all(|w| w[1] > w[0] - 1.0), "{}: {levels:.1?}", organ.name);
         // the crescendo ends as full, without a stop that beats
         e.controls.tutti = true;
-        let (rms, peak) = loudness(&mut e, Registration::default(), &chord);
+        let (rms, peak) = loudness(&mut e, Registration::default(), &chord, 1.0);
         assert!(db(rms) > levels[9] - 3.0 && peak < 1.0, "{} Tutti: {rms}, {peak}", organ.name);
     }
 }

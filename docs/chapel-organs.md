@@ -4,7 +4,8 @@ Seven organ models with the stops, couplers and General pistons of two-manual ch
 [`Models/chapel/`](../Models/chapel) and need plugin version 0.3.0, the first with General pistons.
 
 Only the consoles are copied. **The voicing is our own, by rule** (one recipe for a principal, one for a stopped flute, and
-so on): no instrument was recorded or measured, so do not expect a model to sound like the instrument it is named after.
+so on, [from recorded pipes](#voicing)): none of these instruments was recorded or measured, so do not expect a model to
+sound like the instrument it is named after.
 The names say which console a model follows. Rodgers, Allen and Johannus have not made, endorsed or checked them.
 
 | Model | Great | Swell | Pedal | More voices | Generals 1–10 | Voicing |
@@ -35,6 +36,32 @@ gives more. Both are our reading of the style.
 | Allen AP-22 | no whole list found. Its registration sheet names only stops the LD-34 has, so it is given the LD-34's list, and the two models differ in name only | [registration sheet](https://www.churchofjesuschrist.org/bc/content/shared/english/pdf/callings/music/organ-manuals/OrganManual_Allen_Model_AP22_Preset_Organ_Registrations_eng.pdf) |
 | Johannus Studio 170 | [brochure](https://www.johannus.com/assets/products/johannus-studio-170-370-brochure-en.pdf) | |
 | Johannus Opus 250 | [a dealer's page](https://www.johdeheer.nl/item/johannus-opus-250-classic-organ.html); the maker's manual was not available | |
+
+## Voicing
+
+Harmonic levels were measured on recordings of other organs, each pipe's harmonics over 1.5 s of its held sound, then
+smoothed over neighbouring pipes and harmonics: a room lifts and drowns single harmonics by 10 dB and more. No recording is
+part of this repository, only the levels in [`tools/chapel_models.py`](../tools/chapel_models.py). The built-in organ has the
+same ones. A pipe's harmonics follow the pitch it sounds, not its key, so a 2' or a mixture's pipe is as round as a
+Principal's in that octave.
+
+| Family | From | Ours |
+| --- | --- | --- |
+| Principal | Montre 8' (a) | |
+| Stopped flute | Bourdon 8' (a) and the quiet stop of (b), whose harmonics are a stopped flute's | |
+| Open flute | Flûte Harmonique 8' and Octavin 2' (a) | below key 60, where the recorded ranks change their kind of pipe |
+| String | Gamba 8' (a) | the top octave |
+| Trumpet, Oboe | Trompette 8' and Hautbois 8' (a) | the Oboe's top octave, and both beyond about the 20th harmonic, softer than recorded |
+| Chimney flute, Gemshorn, Trombone, Tuba, Horn, Cromorne | | by rule from those above |
+| Vox Humana, Chimes, Harp | | by rule |
+
+- (a) The GrandOrgue demo sample set, recorded by Lars Palo, under the GPL 2 or later or CC BY-SA 2.5 SE, by choice.
+- (b) The Pipe Organ of the [Versilian Community Sample Library](https://github.com/sgossner/VCSL), recorded by Simon
+  Dalzell, CC0. Its loud registration was what we held the full 790C's octave levels against.
+
+A Trompette's harmonics are within about 10 dB of each other up to 1 kHz in the bass and 3 kHz in the treble, then fall away. The levels of the stops
+against each other are ours. Every pipe has its harmonics at phases of its own, and speaks from its octave
+([models](models.md#ranks)).
 
 ## Where a model is not its console
 

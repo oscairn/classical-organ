@@ -262,8 +262,10 @@ fn soft_stops_go_before_principals_reeds_mixtures_and_the_pedals_16() {
     before(
         &gone,
         &["gt-flute-8", "gt-gamba-8", "sw-stopped-flute-8", "sw-viola-8", "sw-flute-4", "sw-piccolo-2"],
-        &["gt-principal-8", "gt-octave-4", "gt-fifteenth-2", "gt-mixture-3", "gt-trumpet-8", "pd-principal-16"],
+        &["gt-principal-8", "gt-octave-4", "gt-mixture-3", "gt-trumpet-8", "pd-principal-16"],
     );
+    // the Fifteenth, nearly a pure tone under the reeds' fourth harmonic, is about as well hidden as the Swell's 8'
+    before(&gone, &["gt-flute-8", "gt-gamba-8", "sw-flute-4", "sw-piccolo-2"], &["gt-fifteenth-2"]);
     // with every stop out, the celestes and the borrowed soft 16' too
     let mut e = engine(Organ::read(&chapel("Rodgers 790C")).unwrap());
     let organ = e.organ().clone();

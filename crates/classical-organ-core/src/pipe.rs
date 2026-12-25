@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Modeled pipes. A pipe on steady wind is a sum of harmonics, so each gets two waves of one cycle, summed when the
-//! organ is prepared: *speaking*, with its upper harmonics weak, and *steady*. What answers the player is computed live
+//! organ is prepared: *speaking*, a flue pipe's with its octave and twelfth ahead of its fundamental, and *steady*. What answers the player is computed live
 //! ([`crate::engine`]): the move from one wave to the other, the chiff, the wind and the drift. A sounding pipe costs the
 //! same for one harmonic or 64.
 //!
@@ -70,6 +70,21 @@ pub fn frequency(key: u8, footage: f32) -> f32 {
 const SPOKEN: f32 = 3.0;
 const RELEASED: f32 = 5.0;
 
+/// How loud harmonic `h` (from 0) is while the pipe comes to speech, dB from its steady level.
+///
+/// A flue pipe's octave and twelfth sound before its fundamental. Of four recorded Principal pipes between keys 42 and 55,
+/// three had the octave 10 to 30 dB ahead 20 ms into their speech, and in the treble it leads by less; how much is ours.
+/// Reeds, and what is struck, only darken by the tilt.
+fn speech(voicing: &Voicing, h: usize) -> f32 {
+    let tilt = voicing.speaking.tilt;
+    match h {
+        _ if voicing.kind == Kind::Reed || voicing.struck => tilt * h as f32,
+        0 => -6.0,
+        1 => 6.0,
+        _ => 4.0 + tilt * (h - 2) as f32,
+    }
+}
+
 /// The air a rank's pipe takes, and what of its level goes left and right.
 pub fn place(rank: &Rank, key: u8) -> (f32, [f32; 2]) {
     let pitch = f32::from(key) + 12.0 * Real::log2(8.0 / rank.footage);
@@ -88,6 +103,8 @@ pub struct Voiced {
     /// The steady harmonics' power.
     power: f32,
     pipe: Pipe,
+    /// Draws its harmonics' phases.
+    random: Random,
 }
 
 pub fn voice(rank: &Rank, voicing: &Voicing, key: u8, seed: u32, rate: f32) -> Voiced {
@@ -111,7 +128,7 @@ pub fn voice(rank: &Rank, voicing: &Voicing, key: u8, seed: u32, rate: f32) -> V
         }
         if db > NONE + 20.0 {
             let steady = gain(db);
-            *amp = (steady * gain(voicing.speaking.tilt * h as f32), steady);
+            *amp = (steady * gain(speech(voicing, h)), steady);
             power += steady * steady;
         }
     }
@@ -138,13 +155,13 @@ pub fn voice(rank: &Rank, voicing: &Voicing, key: u8, seed: u32, rate: f32) -> V
         drift: voicing.drift,
         struck: voicing.struck,
     };
-    Voiced { hz, amps, power, pipe }
+    Voiced { hz, amps, power, pipe, random }
 }
 
 /// One pipe, its waves added to `waves`.
 pub fn prepare(voiced: Voiced, sine: &[f32], waves: &mut Vec<i16>) -> Pipe {
-    let Voiced { amps, power, mut pipe, .. } = voiced;
-    (pipe.wave, pipe.bits, pipe.scale) = store(&amps, power, WAVE, sine, waves);
+    let Voiced { amps, power, mut pipe, random, .. } = voiced;
+    (pipe.wave, pipe.bits, pipe.scale) = store(&amps, power, WAVE, sine, random, waves);
     pipe
 }
 
@@ -177,7 +194,7 @@ pub fn combine(parts: &[(Voiced, f32, usize)], rate: f32, sine: &[f32], waves: &
     let steady = amps.iter().map(|a| a.1).sum();
     amps.iter_mut().for_each(|a| *a = (Real::sqrt(a.0), Real::sqrt(a.1)));
     let longest = if parts.len() > 1 { COMPOUND_WAVE } else { WAVE };
-    let (wave, bits, scale) = store(&amps, steady, longest, sine, waves);
+    let (wave, bits, scale) = store(&amps, steady, longest, sine, parts[0].0.random, waves);
     Pipe {
         wave,
         bits,
@@ -201,13 +218,21 @@ pub fn combine(parts: &[(Voiced, f32, usize)], rate: f32, sine: &[f32], waves: &
 
 /// Adds the waves (speaking, then steady) of harmonics of `power` to `waves`, `longest` frames each at most, and gives
 /// where they start, their frames' power of two and what a frame of 1 is.
-fn store(amps: &[(f32, f32)], power: f32, longest: usize, sine: &[f32], waves: &mut Vec<i16>) -> (u32, u32, f32) {
+fn store(
+    amps: &[(f32, f32)],
+    power: f32,
+    longest: usize,
+    sine: &[f32],
+    mut random: Random,
+    waves: &mut Vec<i16>,
+) -> (u32, u32, f32) {
     // every pipe as loud as its rank's level says, whatever its harmonics
     let scale = if power > 0.0 { Real::sqrt(2.0 / power) } else { 0.0 };
     let (mut speaking, mut steady) = (vec![0.0f32; longest], vec![0.0f32; longest]);
     for (h, amp) in amps.iter().enumerate().filter(|(_, a)| a.1 > 0.0) {
-        // phases that spread the harmonics' peaks over the cycle (Schroeder's), the same in both waves
-        let mut at = longest * (h * (h + 1)) / (2 * HARMONICS);
+        // each pipe's harmonics at phases of its own, the same in both waves, so that ranks drawn together do not add up to
+        // one peaky wave. Not its fundamental's: two stops of one pitch could cancel for seconds
+        let mut at = if h == 0 { 0 } else { random.bits() as usize % longest };
         for (a, b) in speaking.iter_mut().zip(&mut steady) {
             let s = sine[at % longest * (sine.len() / longest)] * scale;
             *a += amp.0 * s;
