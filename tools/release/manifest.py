@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Write oscairn-release.json (the release manifest) from the files in a dist directory.
 
-    manifest.py <tag> <distdir> [outfile]
+    manifest.py <tag> <distdir> [outfile]                  plugin release (oscairn.plugin-release)
+    manifest.py --model <conf> <tag> <distdir> [outfile]   model package (oscairn.model-release, kind: models)
 
 Default outfile is <distdir>/oscairn-release.json.
 """
@@ -77,9 +78,101 @@ def clap_version():
     return f"{v['MAJOR']}.{v['MINOR']}.{v['REVISION']}"
 
 
+def pack_model_library(dist, c):
+    """Zip c['SOURCE_DIR'] deterministically as <dist>/<LIBRARY_FILE> under <TYPE_FOLDER>/."""
+    root = os.path.join(REPO, c['SOURCE_DIR'])
+    if not os.path.isdir(root):
+        sys.exit(f"manifest.py: model source directory {root} not found")
+    type_folder = c['TYPE_FOLDER'].strip('/')
+    entries = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith('.'))
+        for name in sorted(filenames):
+            if name.startswith('.'):
+                continue
+            full = os.path.join(dirpath, name)
+            if not os.path.isfile(full):
+                continue
+            rel = os.path.relpath(full, root).replace(os.sep, '/')
+            arcname = f'{type_folder}/{rel}'
+            entries.append((arcname, full))
+    entries.sort(key=lambda item: item[0])
+    if not entries:
+        sys.exit(f"manifest.py: no files found under {root}")
+    out = os.path.join(dist, c['LIBRARY_FILE'])
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+        for arcname, full in entries:
+            info = zipfile.ZipInfo(arcname, EPOCH)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            with open(full, 'rb') as f:
+                z.writestr(info, f.read())
+    return {
+        'file': c['LIBRARY_FILE'],
+        'sha256': sha256(out),
+        'size': os.path.getsize(out),
+    }
+
+
+def write_model_manifest(conf_path, tag, dist, out):
+    c = conf(conf_path)
+    m = re.fullmatch(re.escape(c['TAG_PREFIX']) + r'v([0-9]+\.[0-9]+\.[0-9]+)', tag)
+    if not m:
+        sys.exit(f"manifest.py: tag {tag!r} is not {c['TAG_PREFIX']}vX.Y.Z")
+    version = m.group(1)
+
+    license_files = []
+    for pair in c['LICENSE_FILES'].split():
+        path = os.path.join(dist, 'licenses', pair.split('=', 1)[1])
+        if not os.path.isfile(path):
+            sys.exit(f'manifest.py: {path} missing; run tools/release/licenses.sh {dist} {conf_path} first')
+        license_files.append({'file': 'licenses/' + pair.split('=', 1)[1], 'sha256': sha256(path)})
+
+    revision = git('rev-parse', 'HEAD')
+    if not re.fullmatch(r'[0-9a-f]{40}', revision):
+        sys.exit(f'manifest.py: HEAD is not a full commit hash: {revision!r}')
+
+    library = pack_model_library(dist, c)
+    models_for = {'id': c['MODELS_FOR_ID']}
+    if c.get('MODELS_FOR_VERSION'):
+        models_for['version'] = c['MODELS_FOR_VERSION']
+    tags = c.get('TAGS', '').split()
+
+    manifest = {
+        'format': 'oscairn.model-release',
+        'version': 1,
+        'kind': 'models',
+        'package': {
+            'id': c['PACKAGE_ID'],
+            'version': version,
+            'name': c['PACKAGE_NAME'],
+            'summary': c['PACKAGE_SUMMARY'],
+        },
+        'tags': tags,
+        'modelsFor': models_for,
+        'library': library,
+        'source': {'url': c['SOURCE_URL'], 'revision': revision, 'tag': tag},
+        'license': c['LICENSE'],
+        'licenseFiles': license_files,
+    }
+    with open(out, 'w', encoding='utf-8') as f:
+        json.dump(manifest, f, indent=2)
+        f.write('\n')
+    print(f"manifest.py: wrote {out} (model package {c['PACKAGE_ID']} {version}, "
+          f"library {library['file']} {library['size']} bytes, commit {revision[:12]}, "
+          f"built {datetime.datetime.now(datetime.timezone.utc):%Y-%m-%d})")
+
+
 def main():
+    if sys.argv[1:2] == ['--model']:
+        args = sys.argv[2:]
+        if len(args) not in (3, 4):
+            sys.exit('usage: manifest.py --model <conf> <tag> <distdir> [outfile]')
+        write_model_manifest(*args[:3], args[3] if len(args) == 4 else os.path.join(args[2], 'oscairn-release.json'))
+        return
     if len(sys.argv) not in (3, 4):
-        sys.exit('usage: manifest.py <tag> <distdir> [outfile]')
+        sys.exit('usage: manifest.py [--model <conf>] <tag> <distdir> [outfile]')
     c = conf()
     tag, dist = sys.argv[1], sys.argv[2]
     out = sys.argv[3] if len(sys.argv) == 4 else os.path.join(dist, 'oscairn-release.json')

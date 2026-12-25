@@ -1,0 +1,56 @@
+# Chapel organs
+
+Seven organ models with the stops, couplers and General pistons of two-manual church and home consoles. They are in
+[`Models/`](../Models), a folder for each maker, and need plugin version 0.3.0, the first with General pistons.
+
+Only the consoles are copied. **The voicing is our own, by rule** (one recipe for a principal, one for a stopped flute, and
+so on): no instrument was recorded or measured, so do not expect a model to sound like the instrument it is named after.
+The names say which console a model follows. Rodgers, Allen and Johannus have not made, endorsed or checked them.
+
+| Model | Great | Swell | Pedal | More voices | Generals 1–10 | Voicing |
+| --- | --- | --- | --- | --- | --- | --- |
+| Rodgers 790C | 9 + Chimes | 13 | 10 | 7, 2, 4 (VP) | factory Memory 1: 1–5 prelude and choir, 6–10 hymns | American Classic |
+| Rodgers 788L | 12 + Chimes | 14 | 10 | 11, 8, 7 (VP) | factory Memory 1: hymns | American Classic |
+| Rodgers Imagine 235 | 11 + Chimes | 13 | 9 | | ours: hymns | American Classic |
+| Allen LD-34 | 11 + Chimes | 13 | 13 | 5, 6, 3 (2nd) | factory Memory 16: hymns | American Classic |
+| Allen AP-22 | 11 + Chimes | 13 | 13 | 5, 6, 3 (2nd) | factory Memory 16: hymns | American Classic |
+| Johannus Studio 170 | 10 | 11 | 7 | | ours: hymns | Dutch Romantic |
+| Johannus Opus 250 | 14 | 14 | 8 | | ours: hymns | Dutch Romantic |
+
+Hymn Generals go from a very soft verse to nearly full organ. Every model has Swell to Great, Great to Pedal and Swell to
+Pedal, and a tremulant for each manual; the 790C has Swell Unison Off too. The crescendo follows the hymn Generals and
+leaves out the stops that beat.
+
+**American Classic** has steady wind and a clean attack. **Dutch Romantic** has darker pipes, more chiff and wind that
+gives more. Both are our reading of the style.
+
+## Sources
+
+| Model | Stop list | Generals |
+| --- | --- | --- |
+| Rodgers 790C | [owner's manual](https://www.churchofjesuschrist.org/bc/content/shared/english/pdf/callings/music/organ-manuals/OrganManual_Rodgers_Model_790C_eng.pdf), "Stop specification" | the same, "Memory 1 General Preset Registrations" |
+| Rodgers 788L | [brochure](https://dafferorgans.com/wp-content/uploads/Pre-owned/788l.pdf); its Geigen Diapason has the registration sheet's name, Geigen Principal | [registration sheet](https://www.churchofjesuschrist.org/bc/content/shared/english/pdf/callings/music/organ-manuals/OrganManual_Rodgers_Model_788L_Preset_Organ_Registrations.pdf) |
+| Rodgers Imagine 235 | [brochure](https://www.rodgersinstruments.com/uploads/235_Brochure.pdf), the American Eclectic stops engraved on the tabs | |
+| Allen LD-34 | an [organ course's list](https://sites.google.com/view/organtrainingcourse/church-organ-models/church-organ-stop-lists), second voices with it | [registration sheet](https://www.churchofjesuschrist.org/bc/content/shared/english/pdf/callings/music/organ-manuals/OrganManual_Allen_Model_LD34_Preset_Organ_Registrations_eng.pdf) |
+| Allen AP-22 | no whole list found. Its registration sheet names only stops the LD-34 has, so it is given the LD-34's list, and the two models differ in name only | [registration sheet](https://www.churchofjesuschrist.org/bc/content/shared/english/pdf/callings/music/organ-manuals/OrganManual_Allen_Model_AP22_Preset_Organ_Registrations_eng.pdf) |
+| Johannus Studio 170 | [brochure](https://www.johannus.com/assets/products/johannus-studio-170-370-brochure-en.pdf) | |
+| Johannus Opus 250 | [a dealer's page](https://www.johdeheer.nl/item/johannus-opus-250-classic-organ.html); the maker's manual was not available | |
+
+## Where a model is not its console
+
+- On the consoles a Voice Palette or second voice takes the place of the voice on the same tab. Here it is a stop of its
+  own, marked (VP) or (2nd), and both can be drawn at once.
+- Melody and Bass couplers are not in the models: they are plugin parameters, the same for every model, added in
+  [#14](https://github.com/oscairn/classical-organ/pull/14).
+- Left out: Manual Bass, Library and MIDI voices, antiphonal and real pipes, the 790C's Flute Tremulant II, Allen's
+  Tuba Unenclosed Uncoupled, and the other styles of the Imagine 235 and the Johannus organs.
+- Divisional pistons are not in the model format.
+- The factory Generals cannot be changed on the consoles, nor here: a changed registration is saved with the sound.
+- The Opus 250 has two swell pedals. That the second one moves the Great and Pedal is our assumption.
+- The makers do not publish which courses a mixture has or where it breaks: ours break back one course at each C.
+
+## Changing them
+
+[`tools/chapel_models.py`](../tools/chapel_models.py) holds the stop lists, registrations and voicing rules and writes
+every `model.json`. `cargo test -p oscairn-classical-organ-core --test models` plays every stop and every General. Each
+maker's folder is released as a package of its own ([`tools/release/models/`](../tools/release/models)).

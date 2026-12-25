@@ -29,6 +29,7 @@ Additional organs — modeled, hybrid, or fully sampled — install as RFC 0052 
 ## Further reading
 
 - [Organ models](models.md) — the model format.
+- [Chapel organs](chapel-organs.md) — Rodgers, Allen and Johannus consoles as models.
 - [Parameters](parameters.md) — ids and ranges.
 - [Design & roadmap (GitHub Issue #1)](https://github.com/oscairn/classical-organ/issues/1) — architecture notes and implementation milestones.
 - [Repository README](../README.md) — project overview and license details.
