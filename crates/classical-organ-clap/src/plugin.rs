@@ -124,7 +124,7 @@ impl Plugin for ClassicalOrgan {
         id: c"org.oscairn.classical-organ",
         name: c"Oscairn Classical Organ",
         vendor: c"Oscairn",
-        version: c"0.3.0",
+        version: c"0.3.1",
         description: c"A pipe organ: modeled and sampled ranks, couplers, wind, swell, tremulants and crescendo",
         url: c"https://github.com/oscairn/classical-organ",
         features: &[plugin_features::CLAP_PLUGIN_FEATURE_INSTRUMENT, plugin_features::CLAP_PLUGIN_FEATURE_STEREO],
