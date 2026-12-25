@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Write the chapel organ models (Models/<maker>/<name>.oorgan-model/model.json) from their stop lists.
+"""Write the chapel organ models (Models/chapel/<name>.oorgan-model/model.json) from their stop lists.
 
     chapel_models.py
 
@@ -199,7 +199,7 @@ class Organ:
                'divisions': [{'id': d, 'name': n, 'channel': i + 1} for i, (d, n) in enumerate(zip(DIVISIONS, self.names))],
                'ranks': self.ranks, 'stops': self.stops, 'couplers': self.couplers, 'tremulants': self.tremulants,
                'initial': generals[start], 'crescendo': crescendo, 'generals': generals}
-        folder = os.path.join(REPO, 'Models', slug(self.maker), f'{self.maker} {self.name}.oorgan-model')
+        folder = os.path.join(REPO, 'Models', 'chapel', f'{self.maker} {self.name}.oorgan-model')
         os.makedirs(folder, exist_ok=True)
         # one rank, stop or piston a line
         lines = []

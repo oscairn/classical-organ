@@ -10,7 +10,7 @@ use common::*;
 fn folders() -> Vec<PathBuf> {
     let list = |p: &Path| -> Vec<PathBuf> { std::fs::read_dir(p).unwrap().map(|e| e.unwrap().path()).collect() };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Models");
-    let mut all: Vec<PathBuf> = list(&root).iter().flat_map(|maker| list(maker)).collect();
+    let mut all: Vec<PathBuf> = list(&root).iter().flat_map(|pack| list(pack)).collect();
     all.sort();
     all
 }

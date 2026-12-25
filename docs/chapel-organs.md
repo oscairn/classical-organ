@@ -1,7 +1,7 @@
 # Chapel organs
 
 Seven organ models with the stops, couplers and General pistons of two-manual church and home consoles. They are in
-[`Models/`](../Models), a folder for each maker, and need plugin version 0.3.0, the first with General pistons.
+[`Models/chapel/`](../Models/chapel) and need plugin version 0.3.0, the first with General pistons.
 
 Only the consoles are copied. **The voicing is our own, by rule** (one recipe for a principal, one for a stopped flute, and
 so on): no instrument was recorded or measured, so do not expect a model to sound like the instrument it is named after.
@@ -52,5 +52,5 @@ gives more. Both are our reading of the style.
 ## Changing them
 
 [`tools/chapel_models.py`](../tools/chapel_models.py) holds the stop lists, registrations and voicing rules and writes
-every `model.json`. `cargo test -p oscairn-classical-organ-core --test models` plays every stop and every General. Each
-maker's folder is released as a package of its own ([`tools/release/models/`](../tools/release/models)).
+every `model.json`. `cargo test -p oscairn-classical-organ-core --test models` plays every stop and every General. They
+are released together as the `chapel` model package ([`tools/release/models/chapel.conf`](../tools/release/models/chapel.conf)).

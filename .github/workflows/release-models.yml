@@ -3,19 +3,15 @@ name: Release Models
 on:
   push:
     tags:
-      - 'rodgers-v*'
-      - 'allen-v*'
-      - 'johannus-v*'
+      - 'chapel-v*'
   workflow_dispatch:
     inputs:
       model:
-        description: 'Model package to build (rodgers, allen, johannus)'
+        description: 'Model package to build (chapel)'
         type: choice
         options:
-          - rodgers
-          - allen
-          - johannus
-        default: rodgers
+          - chapel
+        default: chapel
       version:
         description: 'Release version for workflow_dispatch (X.Y.Z)'
         type: string
@@ -26,7 +22,7 @@ on:
         default: true
 
 concurrency:
-  # by model too: two makers dispatched from one branch must not cancel each other
+  # by model too: multiple model packs dispatched from one branch must not cancel each other
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.model }}
   cancel-in-progress: true
 
@@ -50,9 +46,7 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             TAG="$GITHUB_REF_NAME"
             case "$TAG" in
-              rodgers-v*)  MODEL=rodgers ;;
-              allen-v*)    MODEL=allen ;;
-              johannus-v*) MODEL=johannus ;;
+              chapel-v*) MODEL=chapel ;;
               *) echo "Unsupported model tag: $TAG" >&2; exit 1 ;;
             esac
           else
