@@ -9156,7 +9156,7 @@
           }
         },
         {
-          "element": "switch",
+          "element": "button",
           "label": "Set",
           "parameter": {
             "id": 40
