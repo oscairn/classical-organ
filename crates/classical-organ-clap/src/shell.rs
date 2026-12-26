@@ -310,7 +310,7 @@ impl Shell {
         Ok(())
     }
 
-    /// Sets every stop, coupler and tremulant to the organ's own start, through the SDK's `flush`.
+    /// Sets every stop, coupler and tremulant and the Bass Split to the organ's own start, through the SDK's `flush`.
     fn draw(&self, organ: &Organ) {
         let event = |id: clap_id, value: f64| clap_event_param_value {
             header: clap_event_header {
@@ -328,8 +328,8 @@ impl Shell {
             key: -1,
             value,
         };
-        let switches = TABLE.iter().filter_map(|p| Some((p.id, params::drawn(&organ.initial, p.id)?)));
-        let events: Vec<clap_event_param_value> = switches.map(|(id, on)| event(id, f64::from(on))).collect();
+        let values = TABLE.iter().filter_map(|p| Some((p.id, params::initial(organ, p.id)?)));
+        let events: Vec<clap_event_param_value> = values.map(|(id, value)| event(id, value)).collect();
         unsafe extern "C" fn size(l: *const clap_input_events) -> u32 {
             // SAFETY: the list below, its ctx the Vec.
             unsafe { (*(*l).ctx.cast::<Vec<clap_event_param_value>>()).len() as u32 }

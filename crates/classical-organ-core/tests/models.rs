@@ -4,6 +4,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use classical_organ_core::document::BUILT_IN;
 use classical_organ_core::{Engine, Organ, Registration, GENERALS};
 use common::*;
 
@@ -117,4 +118,25 @@ fn the_consoles_are_the_documented_ones() {
         assert_eq!(pairs, [(GREAT, SWELL), (PEDAL, GREAT), (PEDAL, SWELL)], "{name}");
         assert_eq!(organ.tremulants.len(), 2, "{name}");
     }
+}
+
+#[test]
+fn every_organ_says_where_its_bass_coupler_stops() {
+    let read = |f: PathBuf| std::fs::read_to_string(f.join("model.json")).unwrap();
+    let texts: Vec<String> = folders().into_iter().map(read).chain([BUILT_IN.to_owned()]).collect();
+    assert_eq!(texts.len(), 8);
+    for text in &texts {
+        assert!(text.contains(r#""bassCouplerTop": 59"#));
+        assert_eq!(Organ::read(text).unwrap().bass_coupler_top, 59);
+    }
+    let with = |line: &str| Organ::read(&BUILT_IN.replacen("\"bassCouplerTop\": 59,", line, 1));
+    assert_eq!(with("").unwrap().bass_coupler_top, 59, "a document from before the field");
+    for top in [36, 67] {
+        assert_eq!(with(&format!("\"bassCouplerTop\": {top},")).unwrap().bass_coupler_top, top);
+    }
+    for top in ["35", "68", "300", "-1", "59.5"] {
+        assert!(with(&format!("\"bassCouplerTop\": {top},")).is_err(), "{top}");
+    }
+    let engine = Engine::new(Arc::new(with("\"bassCouplerTop\": 48,").unwrap()), vec![], RATE).unwrap();
+    assert_eq!(engine.controls.bass_split, 48);
 }

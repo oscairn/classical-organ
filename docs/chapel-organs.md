@@ -1,7 +1,7 @@
 # Chapel organs
 
 Seven organ models with the stops, couplers and General pistons of two-manual church and home consoles. They are in
-[`Models/chapel/`](../Models/chapel) and need plugin version 0.3.0, the first with General pistons.
+[`Models/chapel/`](../Models/chapel) and need plugin version 0.4.0, the first that reads a model's Bass Coupler range.
 
 Only the consoles are copied. **The voicing is our own, by rule** (one recipe for a principal, one for a stopped flute, and
 so on, [from recorded pipes](#voicing)): none of these instruments was recorded or measured, so do not expect a model to
@@ -67,8 +67,12 @@ against each other are ours. Every pipe has its harmonics at phases of its own, 
 
 - On the consoles a Voice Palette or second voice takes the place of the voice on the same tab. Here it is a stop of its
   own, marked (VP) or (2nd), and both can be drawn at once.
-- Melody and Bass couplers are not in the models: they are plugin parameters, the same for every model, added in
-  [#14](https://github.com/oscairn/classical-organ/pull/14).
+- Melody and Bass couplers are plugin parameters, the same for every model, added in
+  [#14](https://github.com/oscairn/classical-organ/pull/14). A model says only how far up its Bass Coupler reaches
+  (`bassCouplerTop`): B3, the Great's lowest two octaves, in all seven. For the 790C that is the owner's manual's default,
+  keys 1 to 24, and it can be moved up to key 32 (G4) there as here. We found no key range in the Allen owner's manuals
+  and have no document that gives one for the 788L, the Imagine 235 or the Johannus organs' Manual Bass: for those B3 is
+  our choice.
 - Left out: Manual Bass, Library and MIDI voices, antiphonal and real pipes, the 790C's Flute Tremulant II, Allen's
   Tuba Unenclosed Uncoupled, and the other styles of the Imagine 235 and the Johannus organs.
 - Divisional pistons are not in the model format.

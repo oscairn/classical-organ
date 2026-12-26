@@ -12,7 +12,7 @@ called by its number and does nothing. The names and the modules of the others c
 | 3 | Tutti, the crescendo's last step | Off, On |
 | 4 | Bass Coupler: the lowest key held on the Great plays the Pedal's stops too, unless it is above the Bass Split | Off, On |
 | 5 | Melody Coupler: the highest key held on the Great plays the Swell's stops too | Off, On |
-| 6 | Bass Split: the highest key the Bass Coupler takes, B3 (MIDI key 59) at first. C4 is middle C | C2 to G4, MIDI keys 36 to 67 |
+| 6 | Bass Split: the highest key the Bass Coupler takes. It starts at the model's own (B3, MIDI key 59, in all of ours). C4 is middle C | C2 to G4, MIDI keys 36 to 67 |
 | 10 | Wind Flexibility: how far the wind gives under load. 0 is a rigid supply, 100 the model's own | 0 to 200 % |
 | 11 | Pipe Instability: how far each pipe wanders | 0 to 200 % |
 | 12 | Chiff | 0 to 200 % |
@@ -27,7 +27,8 @@ called by its number and does nothing. The names and the modules of the others c
 
 The Bass and Melody Couplers find their divisions by the ids `great`, `pedal` and `swell`, and do nothing in a model
 without them. Like the model's couplers, they take the keys that are played, and no other coupler carries what they add.
-They are not part of a model's registrations: choosing a model leaves them as they are.
+They are not part of a model's registrations: choosing a model leaves them as they are, and sets the Bass Split to the
+model's own. A sound saved before there was a Bass Split opens with the model's.
 
 What Set gives a General is saved with the sound, by the ids of the model's stops, couplers and tremulants; the model
 itself does not change. Choosing a model brings back the model's own Generals.

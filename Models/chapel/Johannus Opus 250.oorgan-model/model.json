@@ -119,6 +119,7 @@
     {"slot": 0, "id": "swell-tremulant", "name": "Zwelwerk Tremulant", "chests": ["swell"], "rate": 5.0, "depth": 0.13},
     {"slot": 1, "id": "great-tremulant", "name": "Hoofdwerk Tremulant", "chests": ["great"], "rate": 5.0, "depth": 0.13}
   ],
+  "bassCouplerTop": 59,
   "initial": ["great-prestant-8", "great-holpijp-8", "great-open-fluit-4", "great-octaaf-4", "swell-roerfluit-8", "swell-koppelfluit-4", "swell-viola-di-gamba-8", "swell-prestant-8", "swell-woudfluit-2", "swell-octaaf-4", "pedal-subbas-16", "pedal-gedekt-8", "pedal-octaafbas-8", "pedal-prestant-16"],
   "crescendo": [
     ["great-holpijp-8", "swell-roerfluit-8", "pedal-subbas-16"],

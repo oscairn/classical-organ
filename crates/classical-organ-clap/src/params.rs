@@ -2,7 +2,7 @@
 //! The parameters (docs/parameters.md). Their ids are permanent, and a stop, coupler, tremulant or shoe has the one of
 //! its slot in the model, so every slot has a parameter whether the model fills it or not. The names here are the slots'
 //! own: the loaded model's are put over them in `crate::shell`.
-use classical_organ_core::{Controls, Registration, COUPLERS, ENCLOSURES, GENERALS, STOPS, TREMULANTS};
+use classical_organ_core::{Controls, Organ, Registration, COUPLERS, ENCLOSURES, GENERALS, STOPS, TREMULANTS};
 use oscairn_plugin::sys::oscairn_widget::{
     OSCAIRN_WIDGET_BUTTONS, OSCAIRN_WIDGET_KNOB, OSCAIRN_WIDGET_SLIDER, OSCAIRN_WIDGET_SWITCH,
 };
@@ -58,6 +58,14 @@ pub fn drawn(r: &Registration, id: u32) -> Option<bool> {
         Slot::Coupler(i) => Some(r.couplers >> i & 1 != 0),
         Slot::Tremulant(i) => Some(r.tremulants >> i & 1 != 0),
         Slot::Shoe(_) => None,
+    }
+}
+
+/// What `organ` starts parameter `id` at; None for one it has no say in.
+pub fn initial(organ: &Organ, id: u32) -> Option<f64> {
+    match id {
+        BASS_SPLIT => Some(organ.bass_coupler_top.into()),
+        _ => drawn(&organ.initial, id).map(f64::from),
     }
 }
 

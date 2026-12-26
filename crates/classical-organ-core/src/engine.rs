@@ -15,7 +15,7 @@ use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
 use oscairn_sample_playback::math::Real;
 use oscairn_sample_playback::SampleView;
 
-use crate::document::{Coupler, Organ, Rank, Source, Stop, Wind};
+use crate::document::{Coupler, Organ, Rank, Source, Stop, Wind, BASS_COUPLER_TOP};
 use crate::lanes::{columns, fetch, turn, Floats, Words, LANES};
 use crate::pipe::{self, PAST};
 use crate::prepared::Prepared;
@@ -74,7 +74,7 @@ impl Default for Controls {
             crescendo: 0.0,
             tutti: false,
             bass_coupler: false,
-            bass_split: 59,
+            bass_split: BASS_COUPLER_TOP,
             melody_coupler: false,
             volume_db: 0.0,
             tuning: 440.0,
@@ -417,6 +417,7 @@ impl Engine {
             organ,
         };
         engine.controls.drawn = engine.organ.initial;
+        engine.controls.bass_split = engine.organ.bass_coupler_top;
         engine.silence();
         Ok(engine)
     }

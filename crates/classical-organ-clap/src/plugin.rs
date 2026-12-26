@@ -128,10 +128,12 @@ fn registration(organ: &Organ, ids: &[String]) -> Registration {
 }
 
 /// The state beyond the parameters: the model by name, and what is drawn by the model's own ids. `generals` is there only
-/// when a piston was set by hand: a list like the model's, null for a piston left as the model has it.
+/// when a piston was set by hand: a list like the model's, null for a piston left as the model has it. `bassSplit` is the
+/// parameter again: the SDK does not say which ones a state had, and one without it gets the model's.
 fn body(model: &Model, params: &Params, pistons: &[Option<Registration>; GENERALS]) -> Value {
     let item = model.item.as_ref().map(|i| json!({ "type": FORMAT, "id": i.id, "sha256": i.sha256 }));
-    let mut body = json!({ "model": item, "drawn": names(&model.organ, |id| params.get(id) >= 0.5) });
+    let drawn = names(&model.organ, |id| params.get(id) >= 0.5);
+    let mut body = json!({ "model": item, "drawn": drawn, "bassSplit": params.get(params::BASS_SPLIT) });
     let set = |(i, piston): (usize, &Option<Registration>)| match piston {
         Some(r) => json!(names(&model.organ, |id| params::drawn(r, id) == Some(true))),
         None => json!(model.pistons.get(i)),
@@ -143,8 +145,16 @@ fn body(model: &Model, params: &Params, pistons: &[Option<Registration>; GENERAL
     body
 }
 
-/// The saved model, the names drawn on it and the pistons set by hand.
-fn read_body(body: &[u8]) -> Option<(Option<Item>, Vec<String>, Pistons)> {
+/// What [`body`] wrote.
+struct Saved {
+    item: Option<Item>,
+    drawn: Vec<String>,
+    pistons: Pistons,
+    /// None in a state from before the parameter.
+    split: Option<f64>,
+}
+
+fn read_body(body: &[u8]) -> Option<Saved> {
     let body: Value = serde_json::from_slice(body).ok()?;
     let text = |v: &Value| v.as_str().map(str::to_owned);
     let item = match body.get("model")? {
@@ -158,7 +168,8 @@ fn read_body(body: &[u8]) -> Option<(Option<Item>, Vec<String>, Pistons)> {
         Some(generals) => generals.as_array()?.iter().map(ids).collect(),
         None => Pistons::new(),
     };
-    Some((item, ids(body.get("drawn")?)?, pistons))
+    let split = body.get("bassSplit").and_then(Value::as_f64);
+    Some(Saved { item, drawn: ids(body.get("drawn")?)?, pistons, split })
 }
 
 impl Plugin for ClassicalOrgan {
@@ -296,7 +307,7 @@ impl Plugin for ClassicalOrgan {
     }
 
     fn load(&mut self, _version: u32, body: &[u8], params: &Params) -> Result<(), String> {
-        let (saved, drawn, pistons) = read_body(body).ok_or("the state's model is malformed")?;
+        let Saved { item: saved, drawn, pistons, split } = read_body(body).ok_or("the state's model is malformed")?;
         let host = self.shared.host.get().ok_or("a state before the plugin's init")?;
         let ready = |model: Model| self.shared.prepare(&model).map(|engine| (model, engine));
         let mut changed = false;
@@ -340,6 +351,7 @@ impl Plugin for ClassicalOrgan {
             }
         }
         self.shared.chosen.store(false, Ordering::Release);
+        params.set(params::BASS_SPLIT, split.unwrap_or(model.organ.bass_coupler_top.into()));
         // a sound never opens ready to overwrite a piston
         params.set(params::SET, 0.0);
         self.shared.publish(model, engine);
@@ -347,7 +359,7 @@ impl Plugin for ClassicalOrgan {
     }
 
     fn param_default(&self, id: u32) -> Option<f64> {
-        params::drawn(&self.shared.main().model.organ.initial, id).map(f64::from)
+        params::initial(&self.shared.main().model.organ, id)
     }
 
     fn memory(&self, rate: f64, _max_frames: u32) -> Option<Memory> {

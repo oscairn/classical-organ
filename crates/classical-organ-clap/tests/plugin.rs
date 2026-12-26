@@ -131,6 +131,45 @@ fn the_bass_coupler_stops_at_its_split() {
     assert_eq!([36.0, 58.0, 59.0, 60.0, 67.0].map(|v| split.text(v)), ["C2", "A#3", "B3", "C4", "G4"]);
 }
 
+#[test]
+fn an_organ_brings_its_own_bass_split() {
+    let set = |value| Send::Param { time: 0, id: params::BASS_SPLIT, value };
+    let organ = other_organ().replace(r#""bassCouplerTop": 59"#, r#""bassCouplerTop": 48"#);
+    let organ = item("split", &sha('a'), &organ);
+    let mut p = plugin();
+    let pedal_at = |p: &mut oscairn_plugin::testing::Harness, key| {
+        let events = TABLE.iter().filter(|t| params::drawn(&Default::default(), t.id).is_some());
+        let mut events: Vec<Send> = events.map(|t| Send::Param { time: 0, id: t.id, value: 0.0 }).collect();
+        events.extend([STOP + 18, params::BASS_COUPLER].map(|id| Send::Param { time: 0, id, value: 1.0 }));
+        play(p, BLOCK, &events);
+        let sound = play(p, 24000, &[on(1, key)]).0;
+        play(p, 96000, &[off(1, key)]);
+        peak(&sound) > 0.001
+    };
+    play(&mut p, BLOCK, &[set(67.0)]);
+    choose(&p, Some(&organ)).unwrap();
+    assert_eq!((value(&p, params::BASS_SPLIT), p.param_default(params::BASS_SPLIT)), (48.0, Some(48.0)));
+    assert_eq!([48, 49].map(|key| pedal_at(&mut p, key)), [true, false]);
+    // a state from before the parameter gets the organ's, one with it its own
+    ITEMS.set(vec![organ]);
+    let state = p.save().unwrap();
+    let state = oscairn_plugin::read_state(&state).unwrap().unwrap();
+    let mut body: serde_json::Value = serde_json::from_slice(state.body).unwrap();
+    body.as_object_mut().unwrap().remove("bassSplit").unwrap();
+    let values = state.values.iter().copied().filter(|v| v.0 != params::BASS_SPLIT);
+    let old = oscairn_plugin::write_state(state.version, values, body.to_string().as_bytes());
+    let mut q = plugin();
+    assert!(q.load(&old));
+    assert_eq!(value(&q, params::BASS_SPLIT), 48.0);
+    assert_eq!([48, 49].map(|key| pedal_at(&mut q, key)), [true, false]);
+    play(&mut q, BLOCK, &[set(55.0)]);
+    assert!(p.load(&q.save().unwrap()));
+    assert_eq!(value(&p, params::BASS_SPLIT), 55.0);
+    // and back to the built-in one
+    choose(&p, None).unwrap();
+    assert_eq!((value(&p, params::BASS_SPLIT), p.param_default(params::BASS_SPLIT)), (59.0, Some(59.0)));
+}
+
 /// 0.1.0 had no Bass and Melody Couplers, and no version before this one a Bass Split or Set.
 #[test]
 fn a_state_from_before_a_parameter_has_it_at_its_default() {

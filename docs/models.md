@@ -61,6 +61,7 @@ is permanent: saved sounds name the model by it.
 | `initial` | | the stops, couplers and tremulants drawn when the organ is chosen, by id |
 | `crescendo` | 128 | its steps after "none", each a list of ids it adds to the steps before |
 | `generals` | 10 | what the General pistons draw, each a list of ids. A piston puts in every stop, coupler and tremulant it does not name. From plugin version 0.3.0: older ones refuse a document that has it |
+| `bassCouplerTop` | | no list but one MIDI key, 36 to 67 (C2 to G4): the highest key of the Great the [Bass Coupler](parameters.md) takes, where the Bass Split starts. Without it, 59 (B3). From plugin version 0.4.0: older ones refuse a document that has it |
 
 A **slot** ties a stop, coupler or tremulant to a parameter ([ids](parameters.md)), so it is permanent too: automation
 and saved sounds follow it. An enclosure's slot is its place in the list. Stops, couplers and tremulants share one set of
