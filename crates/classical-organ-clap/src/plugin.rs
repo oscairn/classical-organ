@@ -5,14 +5,14 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use classical_organ_core::document::FORMAT;
-use classical_organ_core::{Engine, Organ, GENERALS};
+use classical_organ_core::{Controls, Engine, Organ, Registration, GENERALS};
 use oscairn_plugin::clap_sys::ext::log::{CLAP_LOG_ERROR, CLAP_LOG_WARNING};
 use oscairn_plugin::clap_sys::plugin_features;
 use oscairn_plugin::{Asset, AudioPort, Block, Descriptor, Event, Host, Memory, Note, NotePort, Param, Params};
 use oscairn_plugin::{Plugin, Status, VoiceContext, VoiceNote};
 use serde_json::{json, Value};
 
-use crate::model::{resolve, Item, Model, Resolved};
+use crate::model::{resolve, Item, Model, Pistons, Resolved};
 use crate::notes::Notes;
 use crate::params::{self, Slot, TABLE};
 use crate::shared::Shared;
@@ -32,6 +32,8 @@ pub struct ClassicalOrgan {
     /// The last model's, while its pipes die away.
     outgoing: Option<Box<Engine>>,
     notes: Notes,
+    /// The General pistons set by hand, over the model's. Void once `Shared::chosen` says so.
+    pistons: [Option<Registration>; GENERALS],
     /// The pipes the host's voice budget lets it keep (0: no limit).
     voice_limit: usize,
 }
@@ -63,14 +65,31 @@ impl ClassicalOrgan {
         }
     }
 
-    /// General piston `i`: its stops, couplers and tremulants are drawn, and all the others go in.
+    /// General piston `i`: its stops, couplers and tremulants are drawn, and all the others go in. With Set on it takes
+    /// what is drawn instead, and Set goes off.
     fn press(&mut self, i: usize, params: &Params) {
         params.set(params::GENERAL + i as u32, 0.0);
+        if self.shared.chosen.swap(false, Ordering::AcqRel) {
+            self.pistons = [None; GENERALS];
+        }
+        if params.get(params::SET) >= 0.5 {
+            params.set(params::SET, 0.0);
+            self.pistons[i] = Some(params::registration(params));
+        } else {
+            self.recall(i, params);
+        }
+        self.shared.moved.store(true, Ordering::Release);
+        if let Some(host) = self.shared.host.get() {
+            host.request_callback();
+        }
+    }
+
+    fn recall(&mut self, i: usize, params: &Params) {
         self.adopt(params);
         // without an engine the plugin is not active, and this is the main thread
         let organ = self.engine.as_ref().map_or_else(|| self.shared.main().model.organ.clone(), |e| e.organ().clone());
-        // a piston the model leaves blank moves nothing
-        if let Some(general) = organ.generals.get(i) {
+        // a piston neither set nor in the model moves nothing
+        if let Some(general) = self.pistons[i].as_ref().or(organ.generals.get(i)) {
             for p in &TABLE {
                 let Some(on) = params::drawn(general, p.id) else { continue };
                 params.set(p.id, f64::from(on));
@@ -78,10 +97,6 @@ impl ClassicalOrgan {
                     params::apply(&mut engine.controls, p.id, f64::from(on));
                 }
             }
-        }
-        self.shared.moved.store(true, Ordering::Release);
-        if let Some(host) = self.shared.host.get() {
-            host.request_callback();
         }
     }
 
@@ -92,23 +107,44 @@ impl ClassicalOrgan {
     }
 }
 
-/// The ids of the stops, couplers and tremulants `on` says are drawn.
-fn names(organ: &Organ, on: impl Fn(u32) -> bool) -> Vec<&str> {
+/// The parameter and the id of every stop, coupler and tremulant.
+fn switches(organ: &Organ) -> impl Iterator<Item = (u32, &String)> {
     let stops = organ.stops.iter().map(|s| (params::STOP + u32::from(s.slot), &s.id));
     let couplers = organ.couplers.iter().map(|c| (params::COUPLER + u32::from(c.slot), &c.id));
     let tremulants = organ.tremulants.iter().map(|t| (params::TREMULANT + u32::from(t.slot), &t.id));
-    let all = stops.chain(couplers).chain(tremulants);
-    all.filter(|(id, _)| on(*id)).map(|(_, name)| name.as_str()).collect()
+    stops.chain(couplers).chain(tremulants)
 }
 
-/// The state beyond the parameters: the model by name, and what is drawn by the model's own ids.
-fn body(model: &Model, params: &Params) -> Value {
+/// The ids of the stops, couplers and tremulants `on` says are drawn.
+fn names(organ: &Organ, on: impl Fn(u32) -> bool) -> Vec<&str> {
+    switches(organ).filter(|(id, _)| on(*id)).map(|(_, name)| name.as_str()).collect()
+}
+
+/// What `ids` draw on `organ`; one it does not have is left out.
+fn registration(organ: &Organ, ids: &[String]) -> Registration {
+    let mut c = Controls::default();
+    switches(organ).filter(|(_, name)| ids.contains(name)).for_each(|(id, _)| params::apply(&mut c, id, 1.0));
+    c.drawn
+}
+
+/// The state beyond the parameters: the model by name, and what is drawn by the model's own ids. `generals` is there only
+/// when a piston was set by hand: a list like the model's, null for a piston left as the model has it.
+fn body(model: &Model, params: &Params, pistons: &[Option<Registration>; GENERALS]) -> Value {
     let item = model.item.as_ref().map(|i| json!({ "type": FORMAT, "id": i.id, "sha256": i.sha256 }));
-    json!({ "model": item, "drawn": names(&model.organ, |id| params.get(id) >= 0.5) })
+    let mut body = json!({ "model": item, "drawn": names(&model.organ, |id| params.get(id) >= 0.5) });
+    let set = |(i, piston): (usize, &Option<Registration>)| match piston {
+        Some(r) => json!(names(&model.organ, |id| params::drawn(r, id) == Some(true))),
+        None => json!(model.pistons.get(i)),
+    };
+    let generals: Vec<Value> = pistons.iter().enumerate().map(set).collect();
+    if generals.iter().any(|g| !g.is_null()) {
+        body["generals"] = Value::Array(generals);
+    }
+    body
 }
 
-/// The saved model and the names drawn on it.
-fn read_body(body: &[u8]) -> Option<(Option<Item>, Vec<String>)> {
+/// The saved model, the names drawn on it and the pistons set by hand.
+fn read_body(body: &[u8]) -> Option<(Option<Item>, Vec<String>, Pistons)> {
     let body: Value = serde_json::from_slice(body).ok()?;
     let text = |v: &Value| v.as_str().map(str::to_owned);
     let item = match body.get("model")? {
@@ -116,7 +152,13 @@ fn read_body(body: &[u8]) -> Option<(Option<Item>, Vec<String>)> {
         m if m.get("type")? == FORMAT => Some(Item { id: text(m.get("id")?)?, sha256: text(m.get("sha256")?)? }),
         _ => return None,
     };
-    Some((item, body.get("drawn")?.as_array()?.iter().filter_map(text).collect()))
+    let ids = |v: &Value| Some(v.as_array()?.iter().filter_map(text).collect::<Vec<_>>());
+    // not in a state from before pistons could be set
+    let pistons = match body.get("generals") {
+        Some(generals) => generals.as_array()?.iter().map(ids).collect(),
+        None => Pistons::new(),
+    };
+    Some((item, ids(body.get("drawn")?)?, pistons))
 }
 
 impl Plugin for ClassicalOrgan {
@@ -139,7 +181,7 @@ impl Plugin for ClassicalOrgan {
     fn new(_host: Host) -> Self {
         let shared = Arc::new(Shared::new());
         MADE.set(Some(shared.clone()));
-        Self { shared, engine: None, outgoing: None, notes: Notes::new(), voice_limit: 0 }
+        Self { shared, engine: None, outgoing: None, notes: Notes::new(), pistons: [None; GENERALS], voice_limit: 0 }
     }
 
     fn accepts_rate(rate: f64) -> bool {
@@ -245,14 +287,16 @@ impl Plugin for ClassicalOrgan {
 
     fn save_state(&self, params: &Params, out: &mut Vec<u8>) -> bool {
         // the SDK's own format: the body needs the parameters, which `save` does not get
-        let body = body(&self.shared.main().model, params).to_string();
+        let void = self.shared.chosen.load(Ordering::Acquire);
+        let pistons = if void { &[None; GENERALS] } else { &self.pistons };
+        let body = body(&self.shared.main().model, params, pistons).to_string();
         let values = TABLE.iter().enumerate().map(|(i, p)| (p.id, params.at(i)));
         *out = oscairn_plugin::write_state(Self::STATE_VERSION, values, body.as_bytes());
         true
     }
 
     fn load(&mut self, _version: u32, body: &[u8], params: &Params) -> Result<(), String> {
-        let (saved, drawn) = read_body(body).ok_or("the state's model is malformed")?;
+        let (saved, drawn, pistons) = read_body(body).ok_or("the state's model is malformed")?;
         let host = self.shared.host.get().ok_or("a state before the plugin's init")?;
         let ready = |model: Model| self.shared.prepare(&model).map(|engine| (model, engine));
         let mut changed = false;
@@ -274,7 +318,7 @@ impl Plugin for ClassicalOrgan {
                 Err(e) => {
                     let why = format!("the organ model {} cannot play, Oscairn plays instead: {e}", item.id);
                     host.log(CLAP_LOG_ERROR, &why);
-                    Some(ready(Model::missing(item.clone()))?)
+                    Some(ready(Model::missing(item.clone(), pistons.clone()))?)
                 }
             };
         }
@@ -289,6 +333,15 @@ impl Plugin for ClassicalOrgan {
                 params.set(p.id, f64::from(on));
             }
         }
+        self.pistons = [None; GENERALS];
+        if !model.missing {
+            for (piston, ids) in self.pistons.iter_mut().zip(&pistons) {
+                *piston = ids.as_ref().map(|ids| registration(&model.organ, ids));
+            }
+        }
+        self.shared.chosen.store(false, Ordering::Release);
+        // a sound never opens ready to overwrite a piston
+        params.set(params::SET, 0.0);
         self.shared.publish(model, engine);
         Ok(())
     }

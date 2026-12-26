@@ -16,7 +16,7 @@ const RESCAN: u32 = CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES;
 #[test]
 fn every_slot_has_a_parameter_of_its_own_and_the_table_starts_as_the_built_in_organ() {
     let ids: Vec<u32> = TABLE.iter().map(|p| p.id).collect();
-    let wanted = (0..6).chain(10..13).chain(20..22).chain(30..40).chain(2200..2208).chain(2100..2116).chain(2000..2064);
+    let wanted = (0..7).chain(10..13).chain(20..22).chain(30..41).chain(2200..2208).chain(2100..2116).chain(2000..2064);
     assert_eq!(ids, wanted.chain(1000..1512).collect::<Vec<_>>());
     let name = |id| TABLE.iter().find(|p| p.id == id).unwrap().name;
     assert_eq!(
@@ -107,14 +107,40 @@ fn the_bass_and_melody_couplers_play_from_the_great_and_let_go() {
 }
 
 #[test]
-fn a_state_from_before_the_bass_and_melody_couplers_has_them_off() {
+fn the_bass_coupler_stops_at_its_split() {
+    let set = |id, value| Send::Param { time: 0, id, value };
+    let mut p = plugin();
+    let mut events: Vec<Send> = [0, 3, 8, 12, 17, 18].map(|i| set(STOP + i, 0.0)).to_vec();
+    events.extend([set(STOP + 18, 1.0), set(params::BASS_COUPLER, 1.0)]);
+    play(&mut p, BLOCK, &events);
+    let sounds = |p: &mut oscairn_plugin::testing::Harness, chord: [i16; 2]| {
+        let sound = play(p, 24000, &[on(1, chord[0]), on(2, chord[1])]).0;
+        play(p, 96000, &[off(1, chord[0]), off(2, chord[1])]);
+        peak(&sound) > 0.001
+    };
+    assert_eq!(value(&p, params::BASS_SPLIT), 59.0);
+    assert_eq!([[59, 64], [60, 64], [67, 71]].map(|c| sounds(&mut p, c)), [true, false, false]);
+    play(&mut p, BLOCK, &[set(params::BASS_SPLIT, 67.0)]);
+    assert_eq!([[60, 64], [67, 71], [68, 71]].map(|c| sounds(&mut p, c)), [true, true, false]);
+    // saved with the sound
+    let mut q = plugin();
+    assert!(q.load(&p.save().unwrap()));
+    assert_eq!(value(&q, params::BASS_SPLIT), 67.0);
+    assert_eq!([[67, 71], [68, 71]].map(|c| sounds(&mut q, c)), [true, false]);
+    let split = TABLE.iter().find(|t| t.id == params::BASS_SPLIT).unwrap();
+    assert_eq!([36.0, 58.0, 59.0, 60.0, 67.0].map(|v| split.text(v)), ["C2", "A#3", "B3", "C4", "G4"]);
+}
+
+/// 0.1.0 had no Bass and Melody Couplers, and no version before this one a Bass Split or Set.
+#[test]
+fn a_state_from_before_a_parameter_has_it_at_its_default() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/states/0.1.0");
     for file in ["default-oscairn.state", "full-great-coupled.state", "swell-tremulant.state"] {
-        let couplers = [params::BASS_COUPLER, params::MELODY_COUPLER];
+        let added = [params::BASS_COUPLER, params::MELODY_COUPLER, params::SET, params::BASS_SPLIT];
         let mut p = plugin();
-        play(&mut p, BLOCK, &couplers.map(|id| Send::Param { time: 0, id, value: 1.0 }));
+        play(&mut p, BLOCK, &added.map(|id| Send::Param { time: 0, id, value: 1.0 }));
         assert!(p.load(&std::fs::read(dir.join(file)).unwrap()));
-        assert_eq!(couplers.map(|id| value(&p, id)), [0.0, 0.0], "{file}");
+        assert_eq!(added.map(|id| value(&p, id)), [0.0, 0.0, 0.0, 59.0], "{file}");
     }
 }
 
@@ -232,7 +258,9 @@ fn a_malformed_state_is_refused_and_changes_nothing() {
     let mut p = plugin();
     let state = p.save().unwrap();
     let write = |body: &[u8]| oscairn_plugin::write_state(1, [(params::VOLUME, -20.0)], body);
-    for body in [&b""[..], b"{}", b"[1]", br#"{"model":3,"drawn":[]}"#, br#"{"model":{"type":"x"},"drawn":[]}"#] {
+    let no_generals = br#"{"model":null,"drawn":[],"generals":3}"#;
+    let bodies = [&b""[..], b"{}", b"[1]", br#"{"model":3,"drawn":[]}"#, br#"{"model":{"type":"x"},"drawn":[]}"#];
+    for body in bodies.into_iter().chain([&no_generals[..]]) {
         assert!(!p.load(&write(body)), "{}", String::from_utf8_lossy(body));
         assert_eq!(p.save().unwrap(), state);
     }
@@ -386,18 +414,120 @@ fn instances_of_one_organ_report_its_shared_pipes_once() {
     assert_eq!(shared(&b), made.bytes());
 }
 
-#[test]
-fn a_general_piston_draws_its_registration_and_puts_the_rest_in() {
+fn press(i: u32) -> Send {
+    Send::Param { time: 0, id: params::GENERAL + i, value: 1.0 }
+}
+/// The stops, couplers and tremulants that are on.
+fn drawn(p: &oscairn_plugin::testing::Harness) -> Vec<u32> {
+    let on = TABLE.iter().filter(|t| params::slot(t.id).is_some_and(|s| !matches!(s, params::Slot::Shoe(_))));
+    on.map(|t| t.id).filter(|id| value(p, *id) == 1.0).collect()
+}
+/// [`other_organ`] with two General pistons.
+fn organ_with_generals() -> String {
     let generals = r#""generals": [["gt-flute-8", "sw-gt-8"], ["gt-trumpet-8", "sw-tremulant"]], "initial""#;
-    let organ = item("generals", &sha('a'), &other_organ().replacen("\"initial\"", generals, 1));
+    other_organ().replacen("\"initial\"", generals, 1)
+}
+
+/// Draws the switches `on` alone, with Set on, and presses General `i`.
+fn set_piston(p: &mut oscairn_plugin::testing::Harness, i: u32, on: &[u32]) {
+    let put = |id: u32, value| Send::Param { time: 0, id, value };
+    let mut events: Vec<Send> = drawn(p).into_iter().map(|id| put(id, 0.0)).collect();
+    events.extend(on.iter().map(|id| put(*id, 1.0)));
+    events.extend([put(params::SET, 1.0), press(i)]);
+    play(p, BLOCK, &events);
+}
+
+#[test]
+fn set_and_a_general_keep_what_is_drawn_in_the_sound() {
+    let organ = item("set", &sha('a'), &organ_with_generals());
     let mut p = plugin();
     choose(&p, Some(&organ)).unwrap();
     p.main_thread();
-    let press = |i| Send::Param { time: 0, id: params::GENERAL + i, value: 1.0 };
-    let drawn = |p: &oscairn_plugin::testing::Harness| -> Vec<u32> {
-        let on = TABLE.iter().filter(|t| params::slot(t.id).is_some_and(|s| !matches!(s, params::Slot::Shoe(_))));
-        on.map(|t| t.id).filter(|id| value(p, *id) == 1.0).collect()
+    let mine = [params::TREMULANT, params::COUPLER + 1, STOP + 5, STOP + 100];
+    DIRTY.set(0);
+    set_piston(&mut p, 0, &mine);
+    assert_eq!(drawn(&p), mine, "what is drawn stays");
+    assert_eq!([params::SET, params::GENERAL].map(|id| value(&p, id)), [0.0, 0.0], "Set goes off by itself");
+    assert_eq!((p.main_thread(), DIRTY.get()), (CLAP_PARAM_RESCAN_VALUES, 1), "the host is told");
+    // one the organ leaves blank, and one with nothing drawn
+    set_piston(&mut p, 9, &[STOP + 3]);
+    set_piston(&mut p, 8, &[]);
+    let check = |p: &mut oscairn_plugin::testing::Harness, what: &str| {
+        // the second is the organ's own, and General 5 is blank
+        let own = vec![params::TREMULANT, STOP + 7];
+        for (i, wanted) in [(0, mine.to_vec()), (1, own.clone()), (4, own), (9, vec![STOP + 3]), (8, vec![])] {
+            play(p, BLOCK, &[press(i)]);
+            assert_eq!(drawn(p), wanted, "{what}: General {}", i + 1);
+        }
     };
+    check(&mut p, "set");
+    // a state never opens with Set on
+    play(&mut p, BLOCK, &[Send::Param { time: 0, id: params::SET, value: 1.0 }]);
+    let state = p.save().unwrap();
+    ITEMS.set(vec![organ]);
+    let mut q = plugin();
+    assert!(q.load(&state));
+    assert_eq!(value(&q, params::SET), 0.0);
+    check(&mut q, "loaded");
+    // the pistons are the sound's: another state leaves none behind
+    assert!(q.load(&plugin().save().unwrap()));
+    set_piston(&mut q, 1, &[STOP + 1]);
+    play(&mut q, BLOCK, &[press(0)]);
+    assert_eq!(drawn(&q), [STOP + 1], "the built-in organ has no General 1");
+    // set again
+    set_piston(&mut p, 0, &[STOP + 1]);
+    play(&mut p, BLOCK, &[press(1), press(0)]);
+    assert_eq!(drawn(&p), [STOP + 1]);
+}
+
+#[test]
+fn pistons_set_by_hand_are_saved_by_name_and_only_when_there_are_any() {
+    let body = |p: &oscairn_plugin::testing::Harness| -> serde_json::Value {
+        let state = p.save().unwrap();
+        serde_json::from_slice(oscairn_plugin::read_state(&state).unwrap().unwrap().body).unwrap()
+    };
+    let organ = item("names", &sha('a'), &organ_with_generals());
+    let mut p = plugin();
+    choose(&p, Some(&organ)).unwrap();
+    assert_eq!(body(&p).get("generals"), None);
+    set_piston(&mut p, 2, &[params::COUPLER, STOP + 100]);
+    let saved =
+        serde_json::json!([null, null, ["gt-principal-8", "sw-gt-8"], null, null, null, null, null, null, null]);
+    assert_eq!(body(&p)["generals"], saved);
+    let state = p.save().unwrap();
+    // the organ's stop has moved to another slot since
+    let moved = organ_with_generals().replace(r#""slot": 100"#, r#""slot": 200"#);
+    ITEMS.set(vec![item("names-moved", &sha('b'), &moved)]);
+    let mut q = plugin();
+    assert!(q.load(&state));
+    play(&mut q, BLOCK, &[press(0), press(2)]);
+    assert_eq!(drawn(&q), [params::COUPLER, STOP + 200]);
+    // the organ is not installed: its pistons are kept for when it is
+    ITEMS.set(vec![]);
+    let mut q = plugin();
+    assert!(q.load(&state));
+    assert_eq!(body(&q)["generals"], saved);
+    ITEMS.set(vec![organ]);
+    let mut again = plugin();
+    assert!(again.load(&q.save().unwrap()));
+    play(&mut again, BLOCK, &[press(0), press(2)]);
+    assert_eq!(drawn(&again), [params::COUPLER, STOP + 100]);
+    // choosing an organ is a fresh start, before the next block and after it
+    choose(&p, Some(&item("names-other", &sha('c'), &organ_with_generals()))).unwrap();
+    assert_eq!(body(&p).get("generals"), None);
+    let initial = drawn(&p);
+    play(&mut p, BLOCK, &[press(2)]);
+    assert_eq!((drawn(&p), body(&p).get("generals")), (initial, None));
+    play(&mut p, BLOCK, &[press(0)]);
+    assert_eq!(drawn(&p), [params::COUPLER, STOP + 1], "the organ's own");
+}
+
+#[test]
+fn a_general_piston_draws_its_registration_and_puts_the_rest_in() {
+    let organ = item("generals", &sha('a'), &organ_with_generals());
+    let mut p = plugin();
+    choose(&p, Some(&organ)).unwrap();
+    p.main_thread();
     let (flute, _, _) = play(&mut p, 24000, &[press(0), on(1, 60)]);
     assert!(peak(&flute[12000..]) > 0.003, "{}", peak(&flute[12000..]));
     assert_eq!(drawn(&p), [params::COUPLER, STOP + 1]);

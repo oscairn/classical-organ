@@ -72,7 +72,8 @@ against each other are ours. Every pipe has its harmonics at phases of its own, 
 - Left out: Manual Bass, Library and MIDI voices, antiphonal and real pipes, the 790C's Flute Tremulant II, Allen's
   Tuba Unenclosed Uncoupled, and the other styles of the Imagine 235 and the Johannus organs.
 - Divisional pistons are not in the model format.
-- The factory Generals cannot be changed on the consoles, nor here: a changed registration is saved with the sound.
+- The factory Generals cannot be changed on the consoles. Here [Set](parameters.md) changes a General for one sound, and
+  the model keeps its own.
 - The Opus 250 has two swell pedals. That the second one moves the Great and Pedal is our assumption.
 - The makers do not publish which courses a mixture has or where it breaks: ours break back one course at each C.
 

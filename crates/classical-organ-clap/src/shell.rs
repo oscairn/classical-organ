@@ -303,6 +303,7 @@ impl Shell {
         let engine = shared.prepare(&model)?;
         // before the engine is there to take them up
         self.draw(&model.organ);
+        shared.chosen.store(true, Ordering::Release);
         shared.publish(model, engine);
         host.rescan();
         host.mark_dirty();

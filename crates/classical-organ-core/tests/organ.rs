@@ -159,7 +159,30 @@ fn follows_the_outermost_key(rank: &str, set: fn(&mut Engine, bool), [outer, mid
 
 #[test]
 fn the_bass_coupler_plays_the_greats_lowest_key_on_the_pedal() {
-    follows_the_outermost_key("pd-octave-8", |e, on| e.controls.bass_coupler = on, [40, 48, 60]);
+    follows_the_outermost_key("pd-octave-8", |e, on| e.controls.bass_coupler = on, [40, 48, 55]);
+}
+
+#[test]
+fn the_bass_coupler_takes_no_key_above_its_split() {
+    let mut e = built_in();
+    draw(&mut e, &["pd-octave-8"]);
+    e.controls.bass_coupler = true;
+    let mut pedal = |split: Option<u8>, held: &[u8]| {
+        e.controls.bass_split = split.unwrap_or(Controls::default().bass_split);
+        e.held[GREAT] = keys(held);
+        sounding(&mut e, "pd-octave-8")
+    };
+    // B3 at first: the lowest key alone decides, and a chord above it brings no pedal
+    assert_eq!(pedal(None, &[59]), keys(&[59]));
+    assert_eq!(pedal(None, &[60]), 0);
+    assert_eq!(pedal(None, &[60, 64, 67]), 0);
+    assert_eq!(pedal(None, &[59, 64, 67]), keys(&[59]));
+    // moved under held keys
+    assert_eq!(pedal(None, &[67, 71]), 0);
+    assert_eq!(pedal(Some(67), &[67, 71]), keys(&[67]));
+    assert_eq!(pedal(Some(67), &[68]), 0);
+    assert_eq!(pedal(Some(36), &[37]), 0);
+    assert_eq!(pedal(Some(36), &[36, 60]), keys(&[36]));
 }
 
 #[test]
@@ -178,14 +201,15 @@ fn the_bass_and_melody_couplers_join_the_other_keys_and_couplers() {
     press(&mut e, SWELL, &[50]);
     press(&mut e, PEDAL, &[36]);
     assert_eq!(all(&mut e), [keys(&[36]), keys(&[50, 62]), keys(&[36])]);
-    press(&mut e, GREAT, &[43, 60, 64]);
-    assert_eq!(all(&mut e), [keys(&[36, 43, 60, 64]), keys(&[50, 62, 64]), keys(&[36, 43])]);
+    press(&mut e, GREAT, &[43, 55, 64]);
+    assert_eq!(all(&mut e), [keys(&[36, 43, 55, 64]), keys(&[50, 62, 64]), keys(&[36, 43])]);
     // a pedal key the player holds too sounds on when the coupler leaves it
     press(&mut e, PEDAL, &[43]);
     lift(&mut e, GREAT, &[43]);
-    assert_eq!(all(&mut e)[2], keys(&[36, 43, 60]));
+    assert_eq!(all(&mut e)[2], keys(&[36, 43, 55]));
     // past the Pedal's last pipe there is none, and no higher key takes its place
     e.held = [0; 16];
+    e.controls.bass_split = 127;
     press(&mut e, GREAT, &[72, 76]);
     assert_eq!(all(&mut e), [keys(&[72, 76]), keys(&[76]), 0]);
     // an organ without the divisions plays on without them
@@ -222,13 +246,14 @@ fn nothing_sticks_whatever_changes_under_the_keys() {
         (x >> 16) % n
     };
     for _ in 0..4000 {
-        match next(8) {
+        match next(9) {
             0 | 1 => press(&mut e, next(3) as usize, &[next(128) as u8]),
             2 => lift(&mut e, next(3) as usize, &[next(128) as u8]),
             3 => e.controls.drawn.stops.set(next(22) as usize, next(2) == 0),
             4 => e.controls.drawn.set_coupler(next(8) as usize, next(2) == 0),
             5 => e.controls.bass_coupler = next(2) == 0,
             6 => e.controls.melody_coupler = next(2) == 0,
+            7 => e.controls.bass_split = 36 + next(32) as u8,
             _ => e.controls.crescendo = next(16) as f32 / 15.0,
         }
         render(&mut e, next(200) as usize);

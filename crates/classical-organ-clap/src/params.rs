@@ -14,6 +14,8 @@ pub const CRESCENDO: u32 = 2;
 pub const TUTTI: u32 = 3;
 pub const BASS_COUPLER: u32 = 4;
 pub const MELODY_COUPLER: u32 = 5;
+/// The highest key the Bass Coupler takes.
+pub const BASS_SPLIT: u32 = 6;
 pub const FLEXIBILITY: u32 = 10;
 pub const INSTABILITY: u32 = 11;
 pub const CHIFF: u32 = 12;
@@ -21,6 +23,8 @@ pub const TREMULANT_RATE: u32 = 20;
 pub const TREMULANT_DEPTH: u32 = 21;
 /// The General pistons: a value of On presses one, and it goes back to Off.
 pub const GENERAL: u32 = 30;
+/// While on, the next General pressed keeps what is drawn, and this goes back to Off.
+pub const SET: u32 = 40;
 /// The first slot's id of each kind.
 pub const STOP: u32 = 1000;
 pub const COUPLER: u32 = 2000;
@@ -91,6 +95,11 @@ const fn text(name: &'static [u8]) -> &'static str {
 }
 
 const ON_OFF: &[&str] = &["Off", "On"];
+/// The keys of a pedalboard, from MIDI key 36.
+const PEDAL_KEYS: &[&str] = &[
+    "C2", "C#2", "D2", "D#2", "E2", "F2", "F#2", "G2", "G#2", "A2", "A#2", "B2", "C3", "C#3", "D3", "D#3", "E3", "F3",
+    "F#3", "G3", "G#3", "A3", "A#3", "B3", "C4", "C#4", "D4", "D#4", "E4", "F4", "F#4", "G4",
+];
 
 const fn switch(id: u32, name: &'static str, module: &'static str, on: bool) -> Param {
     let default = if on { 1.0 } else { 0.0 };
@@ -101,13 +110,17 @@ const fn percent(id: u32, name: &'static str, module: &'static str, max: f64, de
     Param::new(id, name, 0.0, max, default).module(module).unit("%").widget(OSCAIRN_WIDGET_KNOB)
 }
 
-const GLOBALS: [Param; 11] = [
+const GLOBALS: [Param; 12] = [
     Param::new(VOLUME, "Volume", -60.0, 12.0, 0.0).module("Main").unit("dB").widget(OSCAIRN_WIDGET_KNOB),
     Param::new(TUNING, "Tuning", 390.0, 470.0, 440.0).module("Main").unit("Hz").widget(OSCAIRN_WIDGET_KNOB),
     percent(CRESCENDO, "Crescendo", "Main", 100.0, 0.0).widget(OSCAIRN_WIDGET_SLIDER).priority(2),
     switch(TUTTI, "Tutti", "Main", false),
     switch(BASS_COUPLER, "Bass Coupler", "Main", false),
     switch(MELODY_COUPLER, "Melody Coupler", "Main", false),
+    Param::new(BASS_SPLIT, "Bass Split", 36.0, 67.0, 59.0)
+        .module("Main")
+        .labels(PEDAL_KEYS)
+        .widget(OSCAIRN_WIDGET_KNOB),
     percent(FLEXIBILITY, "Wind Flexibility", "Wind", 200.0, 100.0),
     percent(INSTABILITY, "Pipe Instability", "Wind", 200.0, 100.0),
     percent(CHIFF, "Chiff", "Wind", 200.0, 100.0),
@@ -115,7 +128,7 @@ const GLOBALS: [Param; 11] = [
     percent(TREMULANT_DEPTH, "Tremulant Depth", "Tremulants", 200.0, 100.0),
 ];
 
-const COUNT: usize = GLOBALS.len() + GENERALS + ENCLOSURES + TREMULANTS + COUPLERS + STOPS;
+const COUNT: usize = GLOBALS.len() + GENERALS + 1 + ENCLOSURES + TREMULANTS + COUPLERS + STOPS;
 
 pub static TABLE: [Param; COUNT] = {
     let mut table = [GLOBALS[0]; COUNT];
@@ -130,6 +143,8 @@ pub static TABLE: [Param; COUNT] = {
             switch(GENERAL + i as u32, text(&GENERAL_NAMES[i]), "Generals", false).widget(OSCAIRN_WIDGET_BUTTONS);
         (at, i) = (at + 1, i + 1);
     }
+    table[at] = switch(SET, "Set", "Generals", false);
+    at += 1;
     i = 0;
     while i < ENCLOSURES {
         table[at] = percent(SHOE + i as u32, text(&SHOE_NAMES[i]), "Expression", 100.0, 100.0)
@@ -170,6 +185,7 @@ pub fn apply(c: &mut Controls, id: u32, value: f64) {
         TUTTI => c.tutti = on,
         BASS_COUPLER => c.bass_coupler = on,
         MELODY_COUPLER => c.melody_coupler = on,
+        BASS_SPLIT => c.bass_split = value as u8,
         FLEXIBILITY => c.flexibility = part,
         INSTABILITY => c.instability = part,
         CHIFF => c.chiff = part,
@@ -190,4 +206,11 @@ pub fn apply_all(c: &mut Controls, params: &Params) {
     for (i, p) in TABLE.iter().enumerate() {
         apply(c, p.id, params.at(i));
     }
+}
+
+/// The stops, couplers and tremulants the parameters have drawn.
+pub fn registration(params: &Params) -> Registration {
+    let mut c = Controls::default();
+    apply_all(&mut c, params);
+    c.drawn
 }

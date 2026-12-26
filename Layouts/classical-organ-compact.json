@@ -22,7 +22,8 @@
         {"element": "knob", "label": "Volume", "parameter": {"id": 0}, "place": {"x": 0, "y": 3, "w": 2, "h": 1}},
         {"element": "knob", "label": "Tuning", "parameter": {"id": 1}, "place": {"x": 2, "y": 3, "w": 2, "h": 1}},
         {"element": "switch", "parameter": {"id": 4}, "place": {"x": 4, "y": 3, "w": 2, "h": 1}},
-        {"element": "switch", "parameter": {"id": 5}, "place": {"x": 6, "y": 3, "w": 2, "h": 1}}
+        {"element": "switch", "parameter": {"id": 5}, "place": {"x": 6, "y": 3, "w": 2, "h": 1}},
+        {"element": "stepper", "parameter": {"id": 6}, "place": {"x": 4, "y": 4, "w": 2, "h": 1}}
       ]
     },
     {
@@ -38,7 +39,8 @@
         {"element": "button", "label": "General 7", "parameter": {"id": 36}, "place": {"x": 4, "y": 1, "w": 2, "h": 1}},
         {"element": "button", "label": "General 8", "parameter": {"id": 37}, "place": {"x": 6, "y": 1, "w": 2, "h": 1}},
         {"element": "button", "label": "General 9", "parameter": {"id": 38}, "place": {"x": 0, "y": 2, "w": 2, "h": 1}},
-        {"element": "button", "label": "General 10", "parameter": {"id": 39}, "place": {"x": 2, "y": 2, "w": 2, "h": 1}}
+        {"element": "button", "label": "General 10", "parameter": {"id": 39}, "place": {"x": 2, "y": 2, "w": 2, "h": 1}},
+        {"element": "switch", "label": "Set", "parameter": {"id": 40}, "place": {"x": 4, "y": 2, "w": 2, "h": 1}}
       ]
     },
     {

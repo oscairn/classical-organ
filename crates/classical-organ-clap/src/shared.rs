@@ -45,6 +45,8 @@ pub struct Shared {
     pub retired: Place,
     /// A piston moved the stops, and the host has not been told.
     pub moved: AtomicBool,
+    /// Another model was chosen, so the General pistons set by hand are void.
+    pub chosen: AtomicBool,
     /// Main thread; a lock because CLAP's rule and not the compiler's says so.
     main: Mutex<Main>,
 }
@@ -63,6 +65,7 @@ impl Shared {
             pending: Place::default(),
             retired: Place::default(),
             moved: AtomicBool::new(false),
+            chosen: AtomicBool::new(false),
             main,
         }
     }
