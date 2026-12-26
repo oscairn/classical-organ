@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "oscairn-classical-organ"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "oscairn-classical-organ-core",
  "oscairn-layout",
@@ -47,7 +47,7 @@ dependencies = [
 
 [[package]]
 name = "oscairn-classical-organ-convert"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "oscairn-classical-organ-core",
  "oscairn-sample-io",
@@ -59,7 +59,7 @@ dependencies = [
 
 [[package]]
 name = "oscairn-classical-organ-core"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "oscairn-sample-playback",
  "serde",
