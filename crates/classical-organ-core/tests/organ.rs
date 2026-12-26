@@ -749,10 +749,10 @@ fn a_voice_limit_keeps_every_key_sounding_and_gives_up_released_pipes_first() {
     assert_eq!((kept(&e), of(&e, 48)), (5, 5));
     render(&mut e, 4800);
     assert_eq!(e.active(), 5);
-    // with no limit, the next key brings all of them back
+    // with no limit, all of them come back
     e.set_limit(0);
     render(&mut e, 64);
-    assert_eq!(of(&e, 48), 5);
+    assert_eq!(of(&e, 48), new);
     press(&mut e, GREAT, &[50]);
     render(&mut e, 64);
     assert!(of(&e, 48) == new && of(&e, 50) == new, "no limit");

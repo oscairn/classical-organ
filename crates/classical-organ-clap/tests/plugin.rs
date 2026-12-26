@@ -643,3 +643,71 @@ fn the_voice_budget_reports_each_notes_pipes_and_keeps_them_within_its_limit() {
     let (pipes, notes) = report(&p);
     assert!(pipes <= 2 && notes.iter().map(|n| n.voices).sum::<u32>() <= 2, "{pipes}: {notes:?}");
 }
+
+/// The pipes a plugin says sound.
+fn pipes(p: &oscairn_plugin::testing::Harness) -> u32 {
+    use oscairn_plugin::sys::{oscairn_plugin_voice_budget, OSCAIRN_EXT_VOICE_BUDGET};
+    // SAFETY: the extension's own table type and call, between blocks on this thread.
+    unsafe {
+        let budget = p.extension::<oscairn_plugin_voice_budget>(OSCAIRN_EXT_VOICE_BUDGET).unwrap();
+        budget.active_voices.unwrap()(p.plugin(), &mut 0.0)
+    }
+}
+/// As a host does: before a block.
+fn limit(p: &oscairn_plugin::testing::Harness, pipes: u32) {
+    use oscairn_plugin::sys::{oscairn_plugin_voice_budget, OSCAIRN_EXT_VOICE_BUDGET};
+    // SAFETY: as in `pipes`.
+    unsafe {
+        let budget = p.extension::<oscairn_plugin_voice_budget>(OSCAIRN_EXT_VOICE_BUDGET).unwrap();
+        budget.set_limits.unwrap()(p.plugin(), pipes, std::ptr::null(), 0);
+    }
+}
+
+#[test]
+fn a_general_pressed_on_the_rodgers_790c_plays_whole_from_the_first_note() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Models/chapel/Rodgers 790C.oorgan-model/model.json");
+    let model = item("rodgers", &sha('a'), &std::fs::read_to_string(path).unwrap());
+    let organ = || {
+        let mut p = plugin();
+        choose(&p, Some(&model)).unwrap();
+        play(&mut p, BLOCK, &[Send::Param { time: 0, id: params::BASS_COUPLER, value: 1.0 }]);
+        p.main_thread();
+        p
+    };
+    let chord = |id: i32| [on(id, 43), on(id + 1, 55), on(id + 2, 62), on(id + 3, 67)];
+    let lift = |id: i32| [off(id, 43), off(id + 1, 55), off(id + 2, 62), off(id + 3, 67)];
+    let general = |i: u32, notes: &[Send]| [&[press(i)], notes].concat();
+    let mut p = organ();
+    play(&mut p, BLOCK, &general(9, &chord(1)));
+    let whole = pipes(&p);
+    assert!(whole > 60, "{whole}");
+    // the General pressed under the chord
+    let mut p = organ();
+    play(&mut p, 24000, &general(3, &chord(1)));
+    assert!(pipes(&p) < whole / 2);
+    play(&mut p, BLOCK, &[press(9)]);
+    assert!(pipes(&p) >= whole);
+    play(&mut p, 192_000, &[]);
+    assert_eq!(pipes(&p), whole);
+    // in the block that lets the old chord go, the new one struck in the next
+    play(&mut p, BLOCK, &general(3, &lift(1)));
+    play(&mut p, BLOCK, &general(9, &chord(5)));
+    assert!(pipes(&p) >= whole);
+    play(&mut p, 192_000, &[]);
+    assert_eq!(pipes(&p), whole);
+    // while the plugin sleeps
+    let (_, _, status) = play(&mut p, 192_000, &lift(5));
+    assert_eq!((status, pipes(&p)), (CLAP_PROCESS_SLEEP, 0));
+    play(&mut p, BLOCK, &[press(3)]);
+    p.main_thread();
+    play(&mut p, BLOCK, &general(9, &chord(9)));
+    assert_eq!(pipes(&p), whole);
+    // a limit set too low as the chord comes, which the host then raises
+    play(&mut p, 192_000, &lift(9));
+    limit(&p, 6);
+    play(&mut p, BLOCK, &chord(13));
+    assert_eq!(pipes(&p), 6);
+    limit(&p, 200);
+    play(&mut p, BLOCK, &[]);
+    assert_eq!(pipes(&p), whole);
+}

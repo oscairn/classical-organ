@@ -142,5 +142,7 @@ in-memory budget.
   celestes before Principals, mixtures, reeds and the pedal's 16'. How much a rank is heard is worked out from its
   `level`, `harmonics` and `footage` and its swell box; a sampled rank counts by its `level`. Each key of each division
   keeps at least one pipe while there are as many, and the pipes of an octave coupler go before those of the played keys.
+  A rank with room for some of its keys alone keeps the lowest and the highest. Pipes given up come back at the next key,
+  or under held keys once the limit is half as high again or an eighth past all that is asked for.
 - A stop plays each of its ranks at one interval. A mixture that breaks back is made of ranks that each cover a part of
   the keyboard, as in the [chapel organs](chapel-organs.md).
