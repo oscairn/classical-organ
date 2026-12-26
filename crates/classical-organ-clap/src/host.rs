@@ -13,6 +13,7 @@ use oscairn_sample_io::loader::sample_id;
 use oscairn_sample_io::Found;
 
 use crate::model::{self, Listed};
+use crate::tabs::{self, HostWidgetData, OSCAIRN_EXT_WIDGET_DATA};
 
 /// The plugin file's path, as the host gave it to the entry: the models beside it serve a host that lists none.
 pub static PLUGIN_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -25,6 +26,7 @@ pub struct Host {
     log: *const clap_host_log,
     state: *const clap_host_state,
     params: *const clap_host_params,
+    widget_data: *const HostWidgetData,
 }
 // SAFETY: tables the host keeps, unchanged, while the plugin lives; which thread may make which call is CLAP's rule, said
 // above and kept by the callers.
@@ -54,6 +56,7 @@ impl Host {
             log: extension(CLAP_EXT_LOG.as_ptr()).cast(),
             state: extension(CLAP_EXT_STATE.as_ptr()).cast(),
             params: extension(CLAP_EXT_PARAMS.as_ptr()).cast(),
+            widget_data: extension(OSCAIRN_EXT_WIDGET_DATA.as_ptr()).cast(),
         }
     }
 
@@ -66,10 +69,15 @@ impl Host {
     pub fn mark_dirty(&self) {
         let _ = ask!(self.state, mark_dirty, self.host);
     }
-    /// The parameters' names, defaults and values changed. Not from inside a call of the SDK's: the host asks for them
-    /// at once, and the SDK answers when its call has returned.
+    /// The model changed: the parameters' names, modules, defaults and values, which of them are hidden, and the stop
+    /// tabs. Not from inside a call of the SDK's: the host asks for them at once, and the SDK answers when its call has
+    /// returned.
     pub fn rescan(&self) {
-        let _ = ask!(self.params, rescan, self.host, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES);
+        let all = CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_TEXT | CLAP_PARAM_RESCAN_VALUES;
+        let _ = ask!(self.params, rescan, self.host, all);
+        for feed in 0..tabs::FEEDS {
+            let _ = ask!(self.widget_data, feed_changed, self.host, feed);
+        }
     }
     /// The parameters' values changed; not from inside a call of the SDK's either.
     pub fn rescan_values(&self) {

@@ -7,7 +7,7 @@ use core::ops::RangeInclusive;
 use serde::de::IgnoredAny;
 use serde::Deserialize;
 
-use crate::{Registration, CHESTS, COUPLERS, DIVISIONS, ENCLOSURES, GENERALS, STOPS, TREMULANTS};
+use crate::{Registration, BLOCK, CHESTS, COUPLERS, DIVISIONS, ENCLOSURES, GENERALS, STOPS, TREMULANTS};
 
 /// The document's format, which is the item type's id.
 pub const FORMAT: &str = "org.oscairn.classical-organ.model";
@@ -203,6 +203,7 @@ pub struct Division {
 
 #[derive(Clone, Debug)]
 pub struct Stop {
+    /// In its division's block ([`BLOCK`]), whatever slot the document gives it.
     pub slot: u16,
     pub id: String,
     pub name: String,
@@ -485,6 +486,36 @@ fn slots(what: &str, slots: impl Iterator<Item = usize> + Clone, most: usize) ->
     Ok(())
 }
 
+/// Moves the stops, in the order of the document's slots, to the slots the plugin has them in: each division's from its
+/// own block's first on. A division of more than a block goes on in the blocks no division has; what those do not hold
+/// takes any slot left.
+fn place(stops: &mut [raw::Stop], divisions: &[raw::Division]) -> Check {
+    let mut order: Vec<usize> = (0..stops.len()).collect();
+    order.sort_by_key(|&i| stops[i].slot);
+    let mut next: Vec<usize> = (0..divisions.len()).map(|d| d * BLOCK).collect();
+    let mut free = divisions.len() * BLOCK;
+    let (mut taken, mut left) = ([false; STOPS], Vec::new());
+    for i in order {
+        let d = find("division", divisions.iter().map(|x| &x.id), &stops[i].division)?;
+        // at a block's first slot, and not its own block's: the block before is full
+        if next[d].is_multiple_of(BLOCK) && next[d] != d * BLOCK {
+            if free == STOPS {
+                left.push(i);
+                continue;
+            }
+            next[d] = free;
+            free += BLOCK;
+        }
+        stops[i].slot = next[d];
+        taken[next[d]] = true;
+        next[d] += 1;
+    }
+    for (i, slot) in left.into_iter().zip((0..STOPS).filter(|&s| !taken[s])) {
+        stops[i].slot = slot;
+    }
+    Ok(())
+}
+
 fn sample_id(id: &str) -> Check {
     if id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         Ok(())
@@ -610,7 +641,7 @@ impl Organ {
         if text_.len() > MAX_BYTES {
             return Err(format!("larger than {MAX_BYTES} bytes"));
         }
-        let d: raw::Document = serde_json::from_str(text_).map_err(|e| format!("{e}"))?;
+        let mut d: raw::Document = serde_json::from_str(text_).map_err(|e| format!("{e}"))?;
         if d.format != FORMAT {
             return Err(format!("format is '{}', not '{FORMAT}'", d.format));
         }
@@ -639,6 +670,7 @@ impl Organ {
         slots("stop", d.stops.iter().map(|c| c.slot), STOPS)?;
         slots("coupler", d.couplers.iter().map(|c| c.slot), COUPLERS)?;
         slots("tremulant", d.tremulants.iter().map(|c| c.slot), TREMULANTS)?;
+        place(&mut d.stops, &d.divisions)?;
 
         let registration = |names: &[String], onto: Registration| -> Check<Registration> {
             let mut r = onto;

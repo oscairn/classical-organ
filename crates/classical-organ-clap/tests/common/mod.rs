@@ -26,6 +26,8 @@ thread_local! {
     /// The one sample it has: its id and its pack.
     pub static SAMPLE: RefCell<Option<(String, PathBuf)>> = const { RefCell::new(None) };
     pub static DIRTY: Cell<u32> = const { Cell::new(0) };
+    /// The feeds the plugin said changed, a bit each.
+    pub static FED: Cell<u32> = const { Cell::new(0) };
     /// The plugin made last, which a rescan reads at once, as a host does.
     static PLUGIN: Cell<*const clap_plugin> = const { Cell::new(null()) };
 }
@@ -34,7 +36,7 @@ fn put(text: &str, field: &mut [c_char]) {
     assert!(text.len() < field.len());
     field.iter_mut().zip(text.bytes()).for_each(|(c, b)| *c = b as c_char);
 }
-fn get(field: &[c_char]) -> String {
+pub fn get(field: &[c_char]) -> String {
     field.iter().take_while(|c| **c != 0).map(|c| *c as u8 as char).collect()
 }
 
@@ -87,6 +89,25 @@ unsafe extern "C" fn mark_dirty(_: *const clap_host) {
 }
 static STATE: clap_host_state = clap_host_state { mark_dirty: Some(mark_dirty) };
 
+/// `oscairn.widget-data`, the plugin's side and the host's, which the SDK does not have yet.
+#[repr(C)]
+pub struct FeedInfo {
+    pub id: u32,
+    pub name: [c_char; 64],
+    pub max_length: u32,
+    pub follows: u32,
+}
+#[repr(C)]
+pub struct FeedTable {
+    pub count: unsafe extern "C" fn(*const clap_plugin) -> u32,
+    pub info: unsafe extern "C" fn(*const clap_plugin, u32, *mut FeedInfo) -> bool,
+    pub read: unsafe extern "C" fn(*const clap_plugin, u32, *mut f32, u32) -> u32,
+}
+unsafe extern "C" fn feed_changed(_: *const clap_host, feed: u32) {
+    FED.set(FED.get() | 1 << feed);
+}
+static WIDGET_DATA: unsafe extern "C" fn(*const clap_host, u32) = feed_changed;
+
 /// The SDK's host, which the host between goes to for the rest.
 fn sdk(h: *const clap_host) -> &'static clap_host {
     // SAFETY: a host `create` made, whose data is the SDK's host, which outlives the plugin.
@@ -101,6 +122,8 @@ unsafe extern "C" fn extension(_: *const clap_host, id: *const c_char) -> *const
         std::ptr::from_ref(&STATE).cast()
     } else if name == CLAP_EXT_PARAMS {
         std::ptr::from_ref(&PARAMS).cast()
+    } else if name == c"oscairn.widget-data/draft-1" {
+        std::ptr::from_ref(&WIDGET_DATA).cast()
     } else {
         null()
     }
@@ -196,7 +219,8 @@ pub fn item(name: &str, sha256: &str, document: &str) -> sys::oscairn_item {
     put(path.to_str().unwrap(), &mut item.path);
     item
 }
-/// The built-in organ under another id, with other first stops drawn, its first stop in slot 100.
+/// The built-in organ under another id, its first stop under another name and with the last slot, so the last of the
+/// Great's.
 pub fn other_organ() -> String {
     let text = BUILT_IN.replace("org.oscairn.classical-organ.oscairn", "test.other").replace(
         r#""slot": 0, "id": "gt-principal-8", "name": "Principal 8'""#,

@@ -19,14 +19,18 @@ fn sounding(e: &mut Engine, id: &str) -> u128 {
     e.sounding(rank(e, id))
 }
 
-/// An organ of 512 stops, one rank of one harmonic behind them all, each stop a different shift or division.
-fn big_organ() -> Organ {
+/// An organ of 512 stops, each with a rank of one harmonic of its own, in turn on the first `spread` of 8 divisions but
+/// for the last 7, one on each of the last 7 divisions.
+fn big_organ(spread: usize) -> Organ {
     let pipe = r#"{"kind":"flue","harmonics":[[0,[0]]],"speaking":{"ms":[[0,10]],"tilt":0},"release":[[0,20]]}"#;
     let ranks = (0..STOPS).map(|i| {
         format!(r#"{{"id":"r{i}","source":"modeled","footage":8,"low":60,"high":61,"chest":"c","pipe":{pipe}}}"#)
     });
     let stops = (0..STOPS).map(|i| {
-        format!(r#"{{"slot":{i},"id":"s{i}","name":"Stop {i}","division":"d{}","ranks":[{{"rank":"r{i}"}}]}}"#, i % 8)
+        format!(
+            r#"{{"slot":{i},"id":"s{i}","name":"Stop {i}","division":"d{}","ranks":[{{"rank":"r{i}"}}]}}"#,
+            if i < 505 { i % spread } else { i % 8 }
+        )
     });
     let divisions = (0..8).map(|i| format!(r#"{{"id":"d{i}","name":"Division {i}","channel":{}}}"#, i + 1));
     let join = |x: Vec<String>| x.join(",");
@@ -38,6 +42,30 @@ fn big_organ() -> Organ {
         join(stops.collect())
     );
     Organ::read(&text).unwrap()
+}
+
+#[test]
+fn each_divisions_stops_have_a_block_of_slots_and_go_on_in_the_free_ones() {
+    let slots = |o: &Organ, division| -> Vec<u16> {
+        o.stops.iter().filter(|s| s.division == division).map(|s| s.slot).collect()
+    };
+    let built_in = Organ::built_in();
+    assert_eq!(
+        [0, 1, 2].map(|d| slots(&built_in, d)),
+        [(0..8).collect(), (32..40).collect(), (64..70).collect::<Vec<_>>()]
+    );
+    // 64 in each of 8 divisions: the block of each, then one of the 8 no division has
+    let big = big_organ(8);
+    for d in 0..8u8 {
+        let own = u16::from(d) * 32;
+        let (first, more) = (slots(&big, d)[..32].to_vec(), slots(&big, d)[32..].to_vec());
+        assert_eq!((first, more), ((own..own + 32).collect(), (own + 256..own + 288).collect()));
+    }
+    // 505 in one division and one in each of the others: its last have the slots the others leave
+    let mut all: Vec<u16> = big_organ(1).stops.iter().map(|s| s.slot).collect();
+    assert_eq!(big_organ(1).stops[..32].iter().map(|s| s.slot).collect::<Vec<_>>(), (0..32).collect::<Vec<_>>());
+    all.sort_unstable();
+    assert_eq!(all, (0..512).collect::<Vec<_>>());
 }
 
 #[test]
@@ -57,16 +85,17 @@ fn a_stop_set_holds_every_slot() {
 
 #[test]
 fn each_of_512_stops_draws_its_own_rank_on_its_own_division() {
-    let mut e = Engine::new(Arc::new(big_organ()), vec![], RATE).unwrap();
+    let mut e = Engine::new(Arc::new(big_organ(8)), vec![], RATE).unwrap();
     for channel in 0..8 {
         press(&mut e, channel, &[60]);
     }
-    for slot in [0, 1, 63, 64, 127, 255, 256, 448, 511] {
+    for i in [0, 1, 63, 64, 127, 255, 256, 448, 511] {
         e.controls.drawn = Registration::default();
+        let slot = usize::from(e.organ().stops[i].slot);
         e.controls.drawn.stops.set(slot, true);
         render(&mut e, 1);
         for r in 0..STOPS {
-            assert_eq!(e.sounding(r), if r == slot { keys(&[60]) } else { 0 }, "slot {slot} rank {r}");
+            assert_eq!(e.sounding(r), if r == i { keys(&[60]) } else { 0 }, "slot {slot} rank {r}");
         }
     }
     // the stop's division alone plays it
@@ -213,7 +242,7 @@ fn the_bass_and_melody_couplers_join_the_other_keys_and_couplers() {
     press(&mut e, GREAT, &[72, 76]);
     assert_eq!(all(&mut e), [keys(&[72, 76]), keys(&[76]), 0]);
     // an organ without the divisions plays on without them
-    let mut other = Engine::new(Arc::new(big_organ()), vec![], RATE).unwrap();
+    let mut other = Engine::new(Arc::new(big_organ(8)), vec![], RATE).unwrap();
     other.controls.drawn.stops.set(0, true);
     (other.controls.bass_coupler, other.controls.melody_coupler) = (true, true);
     press(&mut other, 0, &[60]);
@@ -249,7 +278,10 @@ fn nothing_sticks_whatever_changes_under_the_keys() {
         match next(9) {
             0 | 1 => press(&mut e, next(3) as usize, &[next(128) as u8]),
             2 => lift(&mut e, next(3) as usize, &[next(128) as u8]),
-            3 => e.controls.drawn.stops.set(next(22) as usize, next(2) == 0),
+            3 => {
+                let slot = e.organ().stops[next(22) as usize].slot;
+                e.controls.drawn.stops.set(slot.into(), next(2) == 0);
+            }
             4 => e.controls.drawn.set_coupler(next(8) as usize, next(2) == 0),
             5 => e.controls.bass_coupler = next(2) == 0,
             6 => e.controls.melody_coupler = next(2) == 0,
@@ -510,7 +542,7 @@ fn the_crescendo_adds_the_models_steps_over_what_is_drawn() {
         let now = e.registration();
         let want = step.checked_sub(1).map_or(drawn, |i| drawn.union(&organ.crescendo[i]));
         assert_eq!(now, want, "step {step}");
-        assert!(now.stops.has(21), "the player's own stop stays");
+        assert!(now.stops.has(69), "the player's own stop stays");
     }
     let last = e.registration();
     e.controls.crescendo = 0.0;

@@ -4,6 +4,7 @@
 //! - [`params`]: the parameter table and its permanent ids.
 //! - `plugin`: notes, parameters, sound and state, on the Oscairn plugin SDK.
 //! - `shell`: the host's model picker and the model's names for the parameters.
+//! - `tabs`: the numbers the layout's stop tab widget draws.
 //! - `model`, `host`: which model plays, and what the host is asked for it.
 //! - `shared`: what passes between the main and the audio thread.
 mod host;
@@ -13,6 +14,7 @@ pub mod params;
 mod plugin;
 mod shared;
 mod shell;
+mod tabs;
 
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::PoisonError;

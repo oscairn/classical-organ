@@ -32,7 +32,7 @@ pub const TREMULANT: u32 = 2100;
 pub const SHOE: u32 = 2200;
 
 /// The slots the built-in organ starts with, which are the table's defaults (its document's `initial`; a test compares).
-const INITIAL: [u32; 6] = [0, 3, 8, 12, 17, 18];
+const INITIAL: [u32; 6] = [0, 3, 32, 36, 65, 66];
 
 /// What a parameter stands for in the model, by its slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

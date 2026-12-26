@@ -63,8 +63,10 @@ is permanent: saved sounds name the model by it.
 | `generals` | 10 | what the General pistons draw, each a list of ids. A piston puts in every stop, coupler and tremulant it does not name. From plugin version 0.3.0: older ones refuse a document that has it |
 | `bassCouplerTop` | | no list but one MIDI key, 36 to 67 (C2 to G4): the highest key of the Great the [Bass Coupler](parameters.md) takes, where the Bass Split starts. Without it, 59 (B3). From plugin version 0.4.0: older ones refuse a document that has it |
 
-A **slot** ties a stop, coupler or tremulant to a parameter ([ids](parameters.md)), so it is permanent too: automation
-and saved sounds follow it. An enclosure's slot is its place in the list. Stops, couplers and tremulants share one set of
+A **slot** ties a coupler or tremulant to a parameter ([ids](parameters.md)), so it is permanent too: automation
+and saved sounds follow it. A stop's `slot` gives its order: the plugin counts each division's stops in that order from the
+start of the division's own block of 32 parameters. So a new stop goes after the others of its division, and a new
+division after the other divisions. An enclosure's slot is its place in the list. Stops, couplers and tremulants share one set of
 ids.
 
 A pipe that several stops or couplers ask for sounds once, as in an organ. Couplers take the keys that are played, not

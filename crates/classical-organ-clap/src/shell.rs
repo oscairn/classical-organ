@@ -27,6 +27,7 @@ use crate::model::{Listed, Model};
 use crate::params::{self, Slot, TABLE};
 use crate::plugin::{ClassicalOrgan, MADE};
 use crate::shared::Shared;
+use crate::tabs::{self, FeedInfo, PluginWidgetData, OSCAIRN_EXT_WIDGET_DATA};
 
 /// The layout's `item-picker` (Layouts/classical-organ.json). Saved choices name it, so it stays.
 const PICKER: &CStr = c"model";
@@ -150,14 +151,16 @@ unsafe extern "C" fn get_extension(p: *const clap_plugin, id: *const c_char) -> 
         std::ptr::from_ref(&shell.state).cast()
     } else if name.to_bytes_with_nul() == sys::OSCAIRN_EXT_ITEM_CHOICE {
         std::ptr::from_ref(&ITEM_CHOICE).cast()
+    } else if name == OSCAIRN_EXT_WIDGET_DATA {
+        std::ptr::from_ref(&WIDGET_DATA).cast()
     } else {
         // SAFETY: the SDK's plugin and function.
         unsafe { (*shell.plugin).get_extension.map_or(null(), |f| f(shell.plugin, id)) }
     }
 }
 
-/// What the organ calls parameter `id`, and the module it is in; None for one that is no slot. A slot the organ leaves
-/// empty stays visible: the UI refuses a layout that names a hidden parameter.
+/// What the organ calls parameter `id` (None: it leaves the slot empty), and the module it is in; None for one that is
+/// no slot.
 fn names(organ: &Organ, id: u32) -> Option<(Option<&str>, String)> {
     let (name, module) = match params::slot(id)? {
         Slot::Stop(i) => {
@@ -193,8 +196,9 @@ unsafe extern "C" fn get_info(p: *const clap_plugin, index: u32, info: *mut clap
         let organ = shared.main().model.organ.clone();
         if let Some((name, module)) = names(&organ, info.id) {
             put(&module, &mut info.module);
-            if let Some(name) = name {
-                put(name, &mut info.name);
+            match name {
+                Some(name) => put(name, &mut info.name),
+                None => info.flags |= CLAP_PARAM_IS_HIDDEN,
             }
         }
     });
@@ -232,6 +236,38 @@ unsafe extern "C" fn on_main_thread(p: *const clap_plugin) {
         host.rescan_values();
         host.mark_dirty();
     }
+}
+
+static WIDGET_DATA: PluginWidgetData =
+    PluginWidgetData { feed_count: Some(feed_count), feed: Some(feed), feed_read: Some(feed_read) };
+
+unsafe extern "C" fn feed_count(_: *const clap_plugin) -> u32 {
+    tabs::FEEDS
+}
+
+unsafe extern "C" fn feed(_: *const clap_plugin, index: u32, info: *mut FeedInfo) -> bool {
+    // SAFETY: the host's structure to fill, or null.
+    let Some(info) = (unsafe { info.as_mut() }).filter(|_| index < tabs::FEEDS) else { return false };
+    *info = FeedInfo { id: index, name: [0; 64], max_length: tabs::LENGTH as u32, follows: tabs::FOLLOWS_STATE };
+    put(&format!("stops-{index}"), &mut info.name);
+    true
+}
+
+unsafe extern "C" fn feed_read(p: *const clap_plugin, feed: clap_id, out: *mut f32, capacity: u32) -> u32 {
+    // SAFETY: our plugin.
+    let shell = unsafe { shell(p) };
+    if out.is_null() || feed >= tabs::FEEDS {
+        return 0;
+    }
+    guarded(0, || {
+        let Some(shared) = &shell.shared else { return 0 };
+        let organ = shared.main().model.organ.clone();
+        let numbers = tabs::numbers(&organ, feed as usize);
+        let n = numbers.len().min(capacity as usize);
+        // SAFETY: the host's buffer of `capacity` floats.
+        unsafe { std::slice::from_raw_parts_mut(out, n) }.copy_from_slice(&numbers[..n]);
+        n as u32
+    })
 }
 
 static ITEM_CHOICE: sys::oscairn_plugin_item_choice =
