@@ -258,6 +258,7 @@ class Organ:
                'chests': chests, 'enclosures': enclosures,
                'divisions': [{'id': d, 'name': n, 'channel': i + 1} for i, (d, n) in enumerate(zip(DIVISIONS, self.names))],
                'ranks': self.ranks, 'stops': self.stops, 'couplers': self.couplers, 'tremulants': self.tremulants,
+               'bassCouplerTop': 59,  # B3, the lowest two octaves (docs/chapel-organs.md)
                'initial': generals[start], 'crescendo': crescendo, 'generals': generals}
         folder = os.path.join(REPO, 'Models', 'chapel', f'{self.maker} {self.name}.oorgan-model')
         os.makedirs(folder, exist_ok=True)

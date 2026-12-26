@@ -118,6 +118,7 @@
     {"slot": 0, "id": "swell-tremulant", "name": "Swell Tremulant", "chests": ["swell"], "rate": 5.6, "depth": 0.1},
     {"slot": 1, "id": "great-tremulant", "name": "Great Tremulant", "chests": ["great"], "rate": 5.6, "depth": 0.1}
   ],
+  "bassCouplerTop": 59,
   "initial": ["great-principal-8", "great-gemshorn-8", "great-chimney-flute-8", "great-spitzflute-4", "great-octave-4", "swell-geigen-principal-8", "swell-bourdon-8", "swell-flute-traverse-4", "swell-octavin-2", "swell-octave-4", "pedal-subbass-16", "pedal-bass-flute-8", "pedal-octave-8", "pedal-principal-16"],
   "crescendo": [
     ["great-gemshorn-8", "great-spitzflute-4", "swell-bourdon-8", "swell-flute-traverse-4", "pedal-subbass-16", "pedal-bass-flute-8"],

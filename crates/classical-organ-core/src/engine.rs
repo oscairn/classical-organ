@@ -15,7 +15,7 @@ use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
 use oscairn_sample_playback::math::Real;
 use oscairn_sample_playback::SampleView;
 
-use crate::document::{Coupler, Organ, Rank, Source, Stop, Wind};
+use crate::document::{Coupler, Organ, Rank, Source, Stop, Wind, BASS_COUPLER_TOP};
 use crate::lanes::{columns, fetch, turn, Floats, Words, LANES};
 use crate::pipe::{self, PAST};
 use crate::prepared::Prepared;
@@ -47,8 +47,10 @@ pub struct Controls {
     /// 0 to 1 over the organ's steps.
     pub crescendo: f32,
     pub tutti: bool,
-    /// The lowest key held on the division `great` plays `pedal` too.
+    /// The lowest key held on the division `great` plays `pedal` too, unless it is above `bass_split`.
     pub bass_coupler: bool,
+    /// The highest key the bass coupler takes, a MIDI key.
+    pub bass_split: u8,
     /// The highest key held on the division `great` plays `swell` too.
     pub melody_coupler: bool,
     pub volume_db: f32,
@@ -72,6 +74,7 @@ impl Default for Controls {
             crescendo: 0.0,
             tutti: false,
             bass_coupler: false,
+            bass_split: BASS_COUPLER_TOP,
             melody_coupler: false,
             volume_db: 0.0,
             tuning: 440.0,
@@ -236,7 +239,7 @@ pub struct Engine {
     /// How much of what is asked for each rank is heard as, and the ranks by it, the most heard first.
     heard: Vec<f32>,
     order: Vec<u16>,
-    resolved: (Registration, [u128; 16], [bool; 2]),
+    resolved: (Registration, [u128; 16], [bool; 2], u8),
     voices: Vec<Voice>,
     active: usize,
     /// Every voice below this one is on.
@@ -414,6 +417,7 @@ impl Engine {
             organ,
         };
         engine.controls.drawn = engine.organ.initial;
+        engine.controls.bass_split = engine.organ.bass_coupler_top;
         engine.silence();
         Ok(engine)
     }
@@ -512,7 +516,8 @@ impl Engine {
     /// between a key's end and its next start at one sample, or the pipe sounds on.
     pub fn follow(&mut self) -> Registration {
         let registration = self.registration();
-        let asked = (registration, self.held, [self.controls.bass_coupler, self.controls.melody_coupler]);
+        let c = &self.controls;
+        let asked = (registration, self.held, [c.bass_coupler, c.melody_coupler], c.bass_split);
         if self.cut || self.over || asked != self.resolved {
             self.resolved = asked;
             self.resolve(registration);
@@ -581,7 +586,8 @@ impl Engine {
         }
         let division = |id: &str| organ.divisions.iter().position(|d| d.id == id);
         if let Some((from, great)) = division("great").map(|d| (d, held[d])).filter(|g| g.1 != 0) {
-            let bass = (self.controls.bass_coupler, "pedal", great.trailing_zeros());
+            let lowest = great.trailing_zeros();
+            let bass = (self.controls.bass_coupler && lowest <= self.controls.bass_split.into(), "pedal", lowest);
             let melody = (self.controls.melody_coupler, "swell", great.ilog2());
             for (_, to, key) in [bass, melody].into_iter().filter(|c| c.0) {
                 if let Some(to) = division(to) {

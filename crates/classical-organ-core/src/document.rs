@@ -21,6 +21,10 @@ pub const BUILT_IN: &str = include_str!("oscairn.json");
 pub const MAX_RANKS: usize = 512;
 pub const MAX_STOP_RANKS: usize = 16;
 pub const MAX_CRESCENDO: usize = 128;
+/// The keys a Bass Coupler may stop at: a pedalboard's, C2 to G4.
+pub const BASS_COUPLER_TOPS: RangeInclusive<u8> = 36..=67;
+/// Where it stops in a document that does not say: B3, the top of the Great's lowest two octaves.
+pub const BASS_COUPLER_TOP: u8 = 59;
 /// Modeled pipes in one organ: 128 MiB of waves.
 pub const MAX_MODELED_PIPES: usize = 16384;
 pub const MAX_LOOPS: usize = 16;
@@ -247,6 +251,8 @@ pub struct Organ {
     pub crescendo: Vec<Registration>,
     /// What each General piston draws, in place of all that was drawn.
     pub generals: Vec<Registration>,
+    /// The highest key of the Great its Bass Coupler takes, a MIDI key.
+    pub bass_coupler_top: u8,
 }
 
 /// The document as written.
@@ -275,6 +281,12 @@ mod raw {
         pub crescendo: Vec<Vec<String>>,
         #[serde(default)]
         pub generals: Vec<Vec<String>>,
+        #[serde(default = "bass_coupler_top", rename = "bassCouplerTop")]
+        pub bass_coupler_top: u8,
+    }
+
+    fn bass_coupler_top() -> u8 {
+        BASS_COUPLER_TOP
     }
 
     /// The info block every library item has; the organ uses its id and name.
@@ -612,6 +624,10 @@ impl Organ {
         count("stops", &d.stops, 1..=STOPS)?;
         count("crescendo steps", &d.crescendo, 0..=MAX_CRESCENDO)?;
         count("generals", &d.generals, 0..=GENERALS)?;
+        if !BASS_COUPLER_TOPS.contains(&d.bass_coupler_top) {
+            let (low, high) = BASS_COUPLER_TOPS.into_inner();
+            return Err(format!("bassCouplerTop is {}: {low} to {high}", d.bass_coupler_top));
+        }
         ids("chest", d.chests.iter().map(|c| &c.id))?;
         ids("enclosure", d.enclosures.iter().map(|c| &c.id))?;
         ids("division", d.divisions.iter().map(|c| &c.id))?;
@@ -741,6 +757,7 @@ impl Organ {
             initial,
             crescendo,
             generals,
+            bass_coupler_top: d.bass_coupler_top,
         };
         if organ.modeled_pipes() > MAX_MODELED_PIPES {
             return Err(format!("{} modeled pipes: at most {MAX_MODELED_PIPES}", organ.modeled_pipes()));

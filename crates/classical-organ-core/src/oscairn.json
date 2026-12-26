@@ -671,6 +671,7 @@
     {"slot": 0, "id": "sw-tremulant", "name": "Swell Tremulant", "chests": ["swell"], "rate": 5.6, "depth": 0.12},
     {"slot": 1, "id": "gt-tremulant", "name": "Great Tremulant", "chests": ["great"], "rate": 5.1, "depth": 0.09}
   ],
+  "bassCouplerTop": 59,
   "initial": ["gt-principal-8", "gt-octave-4", "sw-stopped-flute-8", "sw-flute-4", "pd-bourdon-16", "pd-octave-8"],
   "crescendo": [
     ["sw-stopped-flute-8", "pd-bourdon-16"],

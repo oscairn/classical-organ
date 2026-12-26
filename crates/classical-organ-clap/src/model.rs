@@ -98,6 +98,9 @@ fn read(path: &Path) -> Result<Organ, String> {
     Organ::read(&text).map_err(fail)
 }
 
+/// The General pistons set by hand as a state has them: the ids each draws, None for one left as the model has it.
+pub type Pistons = Vec<Option<Vec<String>>>;
+
 /// The model an instance has: its organ, its samples and what its state names it by.
 #[derive(Clone)]
 pub struct Model {
@@ -107,6 +110,9 @@ pub struct Model {
     /// and the state goes on naming the item, so that saving again loses nothing.
     pub item: Option<Item>,
     pub missing: bool,
+    /// With `missing`, the General pistons the state set, by the ids of the model that could not be had: kept to be saved
+    /// again.
+    pub pistons: Pistons,
     /// Lives as long as the instance has the model: whose memory the shared pipes count as.
     holder: Arc<()>,
 }
@@ -118,11 +124,12 @@ impl Model {
             samples: Vec::new(),
             item: None,
             missing: false,
+            pistons: Pistons::new(),
             holder: Arc::default(),
         }
     }
-    pub fn missing(item: Item) -> Self {
-        Self { item: Some(item), missing: true, ..Self::built_in() }
+    pub fn missing(item: Item, pistons: Pistons) -> Self {
+        Self { item: Some(item), missing: true, pistons, ..Self::built_in() }
     }
     /// Reads and checks an item and loads its samples.
     pub fn load(listed: &Listed, host: &Host) -> Result<Self, String> {
@@ -136,6 +143,7 @@ impl Model {
             samples,
             item: Some(listed.item.clone()),
             missing: false,
+            pistons: Pistons::new(),
             holder: Arc::default(),
         })
     }

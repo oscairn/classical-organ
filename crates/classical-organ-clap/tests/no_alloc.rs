@@ -5,6 +5,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use common::*;
+use oscairn_classical_organ::params;
 use oscairn_plugin::testing::Send;
 
 struct Counting;
@@ -39,7 +40,15 @@ fn process_allocates_nothing() {
         }
         let key = 36 + (i * 7 % 61) as i16;
         let stop = Send::Param { time: 9, id: 1000 + (i * 5 % 110) as u32, value: f64::from(i % 2) };
-        let events = [on(i, key), stop, Send::NoteOff { time: 64, id: i - 20, key: 36 + ((i - 20) * 7 % 61) as i16 }];
+        let set = Send::Param { time: 20, id: params::SET, value: f64::from(i % 3 == 0) };
+        let general = Send::Param { time: 20, id: params::GENERAL + (i % 10) as u32, value: f64::from(i % 7 == 0) };
+        let events = [
+            on(i, key),
+            stop,
+            set,
+            general,
+            Send::NoteOff { time: 64, id: i - 20, key: 36 + ((i - 20) * 7 % 61) as i16 },
+        ];
         let before = CALLS.with(Cell::get);
         p.process(&mut [], &mut out, &events);
         calls += CALLS.with(Cell::get) - before;
