@@ -36,6 +36,8 @@ pub use registration::{Registration, StopSet};
 
 /// Stop slots, an organ's most stops. A plugin's parameter ids follow the slots, so this never shrinks.
 pub const STOPS: usize = 512;
+/// The slots in one block of stops: every division has a block of its own, which is a page of the plugin's layout.
+pub const BLOCK: usize = 32;
 pub const COUPLERS: usize = 64;
 pub const TREMULANTS: usize = 16;
 pub const ENCLOSURES: usize = 8;

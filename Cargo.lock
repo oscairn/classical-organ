@@ -69,7 +69,7 @@ dependencies = [
 [[package]]
 name = "oscairn-layout"
 version = "0.1.0"
-source = "git+https://github.com/oscairn/oscairn?rev=a4ab3e27b0ceca6262078bebf1d82f798ec03748#a4ab3e27b0ceca6262078bebf1d82f798ec03748"
+source = "git+https://github.com/oscairn/oscairn?rev=31c4f84fad6ed69b76015e869ed516cb50c4ca80#31c4f84fad6ed69b76015e869ed516cb50c4ca80"
 
 [[package]]
 name = "oscairn-plugin"

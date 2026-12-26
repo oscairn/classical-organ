@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// A division's stops as the lit tabs of an organ console: one tab a stop, the whole of it a button. A tab that is drawn is
+// filled (reeds in the theme's red, the others in its accent), its name bold and its lamp solid.
+// Bound: the 32 stops of one block of slots, in order. data[0]: that block's names (crates/classical-organ-clap/src/tabs.rs):
+// for each slot a word of marks (0: no stop there), the footage and the name, three characters a number.
+import { OscairnWidget, Theme, Stop } from "@oscairn/widget-1.slint";
+
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <color> ink;
+    width: words.preferred-width + 8px;
+    border-radius: min(Theme.radius, self.height / 2);
+    border-width: Theme.hair;
+    border-color: root.ink;
+    words := Text { text: root.text; color: root.ink; font-size: Theme.small * 0.85; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+}
+
+component Tab inherits Rectangle {
+    in property <string> name;
+    in property <string> chip;
+    in property <int> marks;
+    in property <bool> on;
+    callback pressed();
+    pure function has(mark: int) -> bool { return Math.mod(Math.floor(root.marks / mark), 2) == 1; }
+    pure function light(c: color) -> float { return 0.299 * c.red + 0.587 * c.green + 0.114 * c.blue; }
+    property <bool> reed: root.has(2);
+    // The theme has no ink for its red: the farther of its two ends from it.
+    property <color> on-danger: abs(root.light(Theme.ink) - root.light(Theme.danger)) > abs(root.light(Theme.background) - root.light(Theme.danger)) ? Theme.ink : Theme.background;
+    property <color> lit: root.reed ? root.on-danger : Theme.on-accent;
+    property <length> foot: Theme.small * 1.3;
+    // A small tab keeps room for two lines of its name.
+    property <bool> narrow: root.width < 120px * Theme.font-scale;
+    property <length> side: root.narrow ? 6px : Theme.pad;
+    property <length> edge: max(2px, min(Theme.pad, (root.height - root.foot - 3 * Theme.small) / 2));
+    property <length> lamp: Theme.small * 0.75;
+    background: !root.on ? Theme.surface : root.reed ? Theme.danger : Theme.accent;
+    border-radius: Theme.radius;
+    border-width: Theme.hair;
+    border-color: root.on ? root.background : Theme.border;
+    clip: true;
+    Text {
+        x: root.side;
+        y: root.edge;
+        width: root.width - 2 * root.side - root.lamp - Theme.gap;
+        height: root.height - 2 * root.edge - root.foot;
+        text: root.name;
+        color: root.on ? root.lit : Theme.ink;
+        font-size: root.width > 170px * Theme.font-scale && root.height > 72px * Theme.font-scale ? Theme.body : root.narrow ? Theme.small * 0.85 : Theme.small;
+        font-weight: root.on ? 700 : 400;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    Rectangle {
+        x: root.width - root.side - self.width;
+        y: root.edge + 2px;
+        width: root.lamp;
+        height: root.lamp;
+        border-radius: min(Theme.radius, self.width / 2);
+        border-width: root.on ? 0px : Theme.hair;
+        border-color: Theme.muted;
+        background: root.on ? root.lit : transparent;
+    }
+    HorizontalLayout {
+        x: root.side;
+        y: root.height - root.edge - root.foot;
+        height: root.foot;
+        alignment: start;
+        spacing: Theme.gap;
+        if root.chip != "": Chip { text: root.chip; ink: root.on ? root.lit : Theme.muted; }
+        if root.reed: Chip { text: "REED"; ink: root.on ? root.lit : Theme.muted; border-width: 0px; }
+        if root.has(4): Chip { text: "VP"; ink: root.on ? root.lit : Theme.muted; border-width: 0px; }
+        if root.has(8): Chip { text: "PERC"; ink: root.on ? root.lit : Theme.muted; border-width: 0px; }
+    }
+    TouchArea { clicked => { root.pressed(); } }
+}
+
+export component StopTabs inherits OscairnWidget {
+    in property <[float]> values;
+    in property <[[float]]> data;
+    out property <[Stop]> stops: [
+        root.stop(0), root.stop(1), root.stop(2), root.stop(3), root.stop(4), root.stop(5), root.stop(6), root.stop(7),
+        root.stop(8), root.stop(9), root.stop(10), root.stop(11), root.stop(12), root.stop(13), root.stop(14), root.stop(15),
+        root.stop(16), root.stop(17), root.stop(18), root.stop(19), root.stop(20), root.stop(21), root.stop(22), root.stop(23),
+        root.stop(24), root.stop(25), root.stop(26), root.stop(27), root.stop(28), root.stop(29), root.stop(30), root.stop(31)
+    ];
+    callback select(int);
+    callback begin(int);
+    callback set(int, float);
+    callback end(int);
+    callback activate(int);
+    activate(i) => { root.turn(i); }
+
+    // Numbers a slot has in the feed, those of them that are its footage, and the slots of a block.
+    property <int> slot: 26;
+    property <int> chip: 3;
+    property <int> tabs: 32;
+    // Windows-1252, a character at its code; the empty ones are never said.
+    property <[string]> chars: [
+        "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+        " ", "!", "\"", "#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?",
+        "@", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "[", "\\", "]", "^", "_",
+        "`", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~", "",
+        "€", "", "‚", "ƒ", "„", "…", "†", "‡", "ˆ", "‰", "Š", "‹", "Œ", "", "Ž", "", "", "‘", "’", "“", "”", "•", "–", "—", "˜", "™", "š", "›", "œ", "", "ž", "Ÿ",
+        " ", "¡", "¢", "£", "¤", "¥", "¦", "§", "¨", "©", "ª", "«", "¬", "­", "®", "¯", "°", "±", "²", "³", "´", "µ", "¶", "·", "¸", "¹", "º", "»", "¼", "½", "¾", "¿",
+        "À", "Á", "Â", "Ã", "Ä", "Å", "Æ", "Ç", "È", "É", "Ê", "Ë", "Ì", "Í", "Î", "Ï", "Ð", "Ñ", "Ò", "Ó", "Ô", "Õ", "Ö", "×", "Ø", "Ù", "Ú", "Û", "Ü", "Ý", "Þ", "ß",
+        "à", "á", "â", "ã", "ä", "å", "æ", "ç", "è", "é", "ê", "ë", "ì", "í", "î", "ï", "ð", "ñ", "ò", "ó", "ô", "õ", "ö", "÷", "ø", "ù", "ú", "û", "ü", "ý", "þ", "ÿ"
+    ];
+    // A block's stops are in its first slots: how many there are.
+    property <int> count: root.present(0) + root.present(1) + root.present(2) + root.present(3);
+    pure function there(i: int) -> int { return root.data[0][i * root.slot] > 0 ? 1 : 0; }
+    pure function present(q: int) -> int {
+        return root.there(q * 8) + root.there(q * 8 + 1) + root.there(q * 8 + 2) + root.there(q * 8 + 3)
+            + root.there(q * 8 + 4) + root.there(q * 8 + 5) + root.there(q * 8 + 6) + root.there(q * 8 + 7);
+    }
+    // Tabs over twice as wide as high, and none too narrow for a name.
+    property <int> columns: max(1, min(Math.floor(root.width / (110px * Theme.font-scale)), Math.ceil(Math.sqrt(max(1, root.count) * (root.width / max(1px, root.height)) / 2.4))));
+    property <int> rows: max(1, Math.ceil(root.count / root.columns));
+
+    pure function three(at: int) -> string {
+        return root.data[0][at] <= 0 ? "" : root.chars[Math.mod(Math.floor(root.data[0][at] / 65536), 256)]
+            + root.chars[Math.mod(Math.floor(root.data[0][at] / 256), 256)] + root.chars[Math.mod(Math.floor(root.data[0][at]), 256)];
+    }
+    pure function foot(at: int) -> string { return root.three(at) + root.three(at + 1) + root.three(at + 2); }
+    pure function name(at: int) -> string {
+        return root.three(at + 0) + root.three(at + 1) + root.three(at + 2) + root.three(at + 3) + root.three(at +
+            4) + root.three(at + 5) + root.three(at + 6) + root.three(at + 7) + root.three(at + 8) +
+            root.three(at + 9) + root.three(at + 10) + root.three(at + 11) + root.three(at + 12) + root.three(at
+            + 13) + root.three(at + 14) + root.three(at + 15) + root.three(at + 16) + root.three(at + 17) +
+            root.three(at + 18) + root.three(at + 19) + root.three(at + 20) + root.three(at + 21);
+    }
+    pure function said(name: string, foot: string, i: int) -> string { return name == "" ? "Stop " + (i + 1) : foot == "" ? name : name + " " + foot; }
+    pure function stop(i: int) -> Stop {
+        return {
+            x: Math.mod(i, root.columns) / root.columns, y: min(Math.floor(i / root.columns), root.rows - 1) / root.rows,
+            w: 1 / root.columns, h: 1 / root.rows,
+            label: root.said(root.name(i * root.slot + 1 + root.chip), root.foot(i * root.slot + 1), i),
+            kind: "value", index: i
+        };
+    }
+    function turn(i: int) {
+        root.begin(i);
+        root.set(i, root.values[i] >= 0.5 ? 0 : 1);
+        root.end(i);
+    }
+
+    for i in 32: Rectangle {
+        x: Math.mod(i, root.columns) * root.width / root.columns;
+        y: Math.floor(i / root.columns) * root.height / root.rows;
+        width: root.width / root.columns;
+        height: root.height / root.rows;
+        if root.there(i) == 1: Tab {
+            x: Theme.gap / 2;
+            y: Theme.gap / 2;
+            width: parent.width - Theme.gap;
+            height: parent.height - Theme.gap;
+            name: root.name(i * root.slot + 1 + root.chip);
+            chip: root.foot(i * root.slot + 1);
+            marks: root.data[0][i * root.slot];
+            on: root.values[i] >= 0.5;
+            pressed => { root.select(i); root.turn(i); }
+        }
+    }
+}

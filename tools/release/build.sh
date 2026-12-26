@@ -46,4 +46,5 @@ cp "$clap" "$out/$NAME-$platform.clap"
 # The layout files ship beside the build (oscairn docs/layout-file.md): the host reads Layouts/ next to the .clap.
 mkdir -p "$out/Layouts"
 cp Layouts/*.json "$out/Layouts/"
+cp -R Layouts/widgets "$out/Layouts/"
 echo "build.sh: built $out/$NAME-$platform.clap"

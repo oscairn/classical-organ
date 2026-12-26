@@ -132,8 +132,14 @@ fn registration(organ: &Organ, ids: &[String]) -> Registration {
 /// parameter again: the SDK does not say which ones a state had, and one without it gets the model's.
 fn body(model: &Model, params: &Params, pistons: &[Option<Registration>; GENERALS]) -> Value {
     let item = model.item.as_ref().map(|i| json!({ "type": FORMAT, "id": i.id, "sha256": i.sha256 }));
-    let drawn = names(&model.organ, |id| params.get(id) >= 0.5);
+    let (drawn, unplaced) = match &model.unplaced {
+        Some(drawn) => (json!(drawn), true),
+        None => (json!(names(&model.organ, |id| params.get(id) >= 0.5)), false),
+    };
     let mut body = json!({ "model": item, "drawn": drawn, "bassSplit": params.get(params::BASS_SPLIT) });
+    if unplaced {
+        body["unplaced"] = Value::Bool(true);
+    }
     let set = |(i, piston): (usize, &Option<Registration>)| match piston {
         Some(r) => json!(names(&model.organ, |id| params::drawn(r, id) == Some(true))),
         None => json!(model.pistons.get(i)),
@@ -152,6 +158,8 @@ struct Saved {
     pistons: Pistons,
     /// None in a state from before the parameter.
     split: Option<f64>,
+    /// True when only `drawn` says what is drawn ([`Model::unplaced`]).
+    unplaced: bool,
 }
 
 fn read_body(body: &[u8]) -> Option<Saved> {
@@ -169,7 +177,8 @@ fn read_body(body: &[u8]) -> Option<Saved> {
         None => Pistons::new(),
     };
     let split = body.get("bassSplit").and_then(Value::as_f64);
-    Some(Saved { item, drawn: ids(body.get("drawn")?)?, pistons, split })
+    let unplaced = body.get("unplaced") == Some(&Value::Bool(true));
+    Some(Saved { item, drawn: ids(body.get("drawn")?)?, pistons, split, unplaced })
 }
 
 impl Plugin for ClassicalOrgan {
@@ -183,6 +192,8 @@ impl Plugin for ClassicalOrgan {
         features: &[plugin_features::CLAP_PLUGIN_FEATURE_INSTRUMENT, plugin_features::CLAP_PLUGIN_FEATURE_STEREO],
     };
     const PARAMS: &'static [Param] = &TABLE;
+    /// 2: each division's stops have a block of slots of their own.
+    const STATE_VERSION: u32 = 2;
     const AUDIO_OUTPUTS: &'static [AudioPort] = &[AudioPort::STEREO];
     const NOTE_INPUTS: &'static [NotePort] = &[NotePort::CLAP_AND_MIDI];
     const DECLARES_MEMORY: bool = true;
@@ -306,8 +317,10 @@ impl Plugin for ClassicalOrgan {
         true
     }
 
-    fn load(&mut self, _version: u32, body: &[u8], params: &Params) -> Result<(), String> {
-        let Saved { item: saved, drawn, pistons, split } = read_body(body).ok_or("the state's model is malformed")?;
+    fn load(&mut self, version: u32, body: &[u8], params: &Params) -> Result<(), String> {
+        let Saved { item: saved, drawn, pistons, split, unplaced } =
+            read_body(body).ok_or("the state's model is malformed")?;
+        let unplaced = unplaced || version < 2;
         let host = self.shared.host.get().ok_or("a state before the plugin's init")?;
         let ready = |model: Model| self.shared.prepare(&model).map(|engine| (model, engine));
         let mut changed = false;
@@ -329,7 +342,7 @@ impl Plugin for ClassicalOrgan {
                 Err(e) => {
                     let why = format!("the organ model {} cannot play, Oscairn plays instead: {e}", item.id);
                     host.log(CLAP_LOG_ERROR, &why);
-                    Some(ready(Model::missing(item.clone(), pistons.clone()))?)
+                    Some(ready(Model::missing(item.clone(), pistons.clone(), unplaced.then(|| drawn.clone())))?)
                 }
             };
         }
@@ -337,7 +350,7 @@ impl Plugin for ClassicalOrgan {
             Some(both) => both,
             None => ready(Model::built_in())?,
         };
-        if changed && !model.missing {
+        if (changed || unplaced) && !model.missing {
             // its slots may have moved: what was drawn is drawn by name
             for p in TABLE.iter().filter(|p| !matches!(params::slot(p.id), None | Some(Slot::Shoe(_)))) {
                 let on = names(&model.organ, |id| id == p.id).iter().any(|n| drawn.iter().any(|d| d == n));

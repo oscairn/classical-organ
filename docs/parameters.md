@@ -1,8 +1,18 @@
 # Parameters
 
-Ids are permanent. A stop, coupler, tremulant or shoe has the id of its slot in the [model](models.md), so another
-model's stop in the same slot answers to the same parameter. Every slot has a parameter. A slot the model leaves empty is
-called by its number and does nothing. The names and the modules of the others come from the model, and change with it.
+Ids are permanent. A stop, coupler, tremulant or shoe has the id of its [slot](models.md#fields), so another model's
+stop in the same slot answers to the same parameter. Every slot has a parameter. One the model leaves empty is hidden
+(`CLAP_PARAM_IS_HIDDEN`) and does nothing. The names and the modules of the others come from the model: a stop's module is
+`Stops/` and its division's name. Choosing a model changes them, and the plugin has the host read them again.
+
+The stops are in 16 blocks of 32 slots. The model's first division has the first block (1000 to 1031), its second the
+second (1032 to 1063), and so on. A division of more than 32 stops goes on in a block no division has. The layouts have a
+page for each block, named by the host after the module, so a console shows its own divisions and no others. On each
+division page the stops are lit tabs, a [widget](../Layouts/widgets/stops.slint), with the host's own switches as its
+fallback for a host that does not draw widgets.
+
+Up to version 0.3.1 a stop had the slot its model's document gives it. A sound saved then draws the same stops now, but
+automation and controllers assigned to a stop of the second division or a later one, by its id, have to be assigned again.
 
 | Id | Parameter | Range |
 | --- | --- | --- |
@@ -20,7 +30,7 @@ called by its number and does nothing. The names and the modules of the others c
 | 21 | Tremulant Depth, of the model's own | 0 to 200 % |
 | 30 to 39 | General pistons 1 to 10. On presses one: it draws its registration, the one set by hand or else the model's, puts everything else in, and goes back to Off. One with neither does nothing | Off, On |
 | 40 | Set: while on, the next General pressed takes what is drawn as its registration, and Set goes back to Off. It is off in every sound that is opened | Off, On |
-| 1000 to 1511 | Stops, slot 0 to 511 | Off, On |
+| 1000 to 1511 | Stops, slot 0 to 511, a block of 32 for each division | Off, On |
 | 2000 to 2063 | Couplers, slot 0 to 63 | Off, On |
 | 2100 to 2115 | Tremulants, slot 0 to 15 | Off, On |
 | 2200 to 2207 | Expression shoes, one for each of the model's enclosures | 0 to 100 % |

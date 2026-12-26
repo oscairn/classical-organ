@@ -35,7 +35,8 @@ fn playing_allocates_nothing() {
         if i % 3 == 0 {
             e.held[i % 3] ^= 1 << key;
         }
-        e.controls.drawn.stops.set(i * 5 % 22, i % 2 == 0);
+        let slot = e.organ().stops[i * 5 % 22].slot;
+        e.controls.drawn.stops.set(slot.into(), i % 2 == 0);
         e.controls.drawn.set_coupler(i % 8, i % 5 == 0);
         e.controls.tutti = i % 97 > 90;
         e.controls.bass_coupler = i % 11 > 4;

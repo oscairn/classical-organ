@@ -113,6 +113,8 @@ pub struct Model {
     /// With `missing`, the General pistons the state set, by the ids of the model that could not be had: kept to be saved
     /// again.
     pub pistons: Pistons,
+    /// What the state of a missing model had drawn, by name, when its values are of slots from before the blocks.
+    pub unplaced: Option<Vec<String>>,
     /// Lives as long as the instance has the model: whose memory the shared pipes count as.
     holder: Arc<()>,
 }
@@ -125,11 +127,12 @@ impl Model {
             item: None,
             missing: false,
             pistons: Pistons::new(),
+            unplaced: None,
             holder: Arc::default(),
         }
     }
-    pub fn missing(item: Item, pistons: Pistons) -> Self {
-        Self { item: Some(item), missing: true, pistons, ..Self::built_in() }
+    pub fn missing(item: Item, pistons: Pistons, unplaced: Option<Vec<String>>) -> Self {
+        Self { item: Some(item), missing: true, pistons, unplaced, ..Self::built_in() }
     }
     /// Reads and checks an item and loads its samples.
     pub fn load(listed: &Listed, host: &Host) -> Result<Self, String> {
@@ -144,6 +147,7 @@ impl Model {
             item: Some(listed.item.clone()),
             missing: false,
             pistons: Pistons::new(),
+            unplaced: None,
             holder: Arc::default(),
         })
     }

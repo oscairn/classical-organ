@@ -32,7 +32,7 @@ fn the_layouts_are_valid_and_reach_every_parameter() {
         .iter()
         .map(|p| {
             let (name, module) = (p.name.to_owned(), p.module.to_owned());
-            Param { id: p.id, name, module, field: String::new(), index: 0, stepped: p.is_stepped(), view: 0 }
+            Param { id: p.id, name, module, stepped: p.is_stepped(), ..Param::default() }
         })
         .collect();
     for (file, mode) in [("classical-organ.json", "full"), ("classical-organ-compact.json", "compact")] {
@@ -44,6 +44,27 @@ fn the_layouts_are_valid_and_reach_every_parameter() {
         named(&layout, &mut used, &mut pickers);
         assert_eq!(used, TABLE.iter().map(|p| u64::from(p.id)).collect(), "{file}");
         assert_eq!(pickers, [("model".to_owned(), FORMAT.to_owned())]);
+        // div-0..div-7 live directly on the main tab bar; overflow blocks div-8..div-15 live under `more-stops`
+        let pages = layout["pages"].as_array().unwrap();
+        let more = pages.iter().find(|p| p["id"] == "more-stops").unwrap()["pages"].as_array().unwrap();
+        assert!(pages.iter().all(|p| p["id"] != "switches"));
+        for k in 0..16 {
+            let ids: Vec<u64> = (1000 + 32 * k..1032 + 32 * k).collect();
+            let tabs = if k < 8 {
+                pages.iter().find(|p| p["id"] == format!("div-{k}")).unwrap()
+            } else {
+                &more[(k - 8) as usize]
+            };
+            assert_eq!((&tabs["id"], &tabs["titleFromModule"]), (&format!("div-{k}").into(), &true.into()));
+            let widget = &tabs["elements"][0];
+            assert!(root().join("Layouts").join(widget["source"].as_str().unwrap()).is_file());
+            assert_eq!(widget["data"][0], format!("stops-{k}"));
+            let bound = widget["parameters"].as_array().unwrap().iter().map(|p| p["id"].as_u64().unwrap());
+            assert_eq!(bound.collect::<Vec<_>>(), ids);
+            let fallback =
+                widget["fallback"].as_array().unwrap().iter().map(|e| e["parameter"]["id"].as_u64().unwrap());
+            assert_eq!(fallback.collect::<Vec<_>>(), ids);
+        }
     }
 }
 
