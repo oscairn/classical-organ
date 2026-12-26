@@ -1,7 +1,7 @@
 [package]
 name = "oscairn-classical-organ-convert"
 description = "Convert GrandOrgue (.organ) and Hauptwerk (.Organ_Hauptwerk_xml) sample sets into Oscairn Classical Organ models and .osp sample packs"
-version = "0.4.1"
+version = "0.5.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
