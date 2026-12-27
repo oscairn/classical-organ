@@ -15,7 +15,7 @@ use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
 use oscairn_sample_playback::math::Real;
 use oscairn_sample_playback::SampleView;
 
-use crate::document::{Coupler, Organ, Rank, Source, Stop, Wind, BASS_COUPLER_TOP};
+use crate::document::{BassCouplerMode, Coupler, Organ, Rank, Source, Stop, Wind, BASS_COUPLER_TOP};
 use crate::lanes::{columns, fetch, turn, Floats, Words, LANES};
 use crate::pipe::{self, PAST};
 use crate::prepared::Prepared;
@@ -51,6 +51,8 @@ pub struct Controls {
     pub bass_coupler: bool,
     /// The highest key the bass coupler takes, a MIDI key.
     pub bass_split: u8,
+    /// How the bass coupler chooses a pedal key; `None` uses the organ's own (`bassCouplerMode`).
+    pub bass_mode: Option<BassCouplerMode>,
     /// The highest key held on the division `great` plays `swell` too.
     pub melody_coupler: bool,
     pub volume_db: f32,
@@ -75,6 +77,7 @@ impl Default for Controls {
             tutti: false,
             bass_coupler: false,
             bass_split: BASS_COUPLER_TOP,
+            bass_mode: None,
             melody_coupler: false,
             volume_db: 0.0,
             tuning: 440.0,
@@ -239,7 +242,11 @@ pub struct Engine {
     /// How much of what is asked for each rank is heard as, and the ranks by it, the most heard first.
     heard: Vec<f32>,
     order: Vec<u16>,
-    resolved: (Registration, [u128; 16], [bool; 2], u8),
+    resolved: (Registration, [u128; 16], [bool; 2], u8, Option<BassCouplerMode>),
+    /// The key currently latched by the Bass Coupler in [`BassCouplerMode::NoRetrigger`].
+    bass_latched: Option<u8>,
+    /// The Great's held keys on the previous [`Engine::resolve`], to detect fresh key-downs.
+    prev_great: u128,
     voices: Vec<Voice>,
     active: usize,
     /// Every voice below this one is on.
@@ -386,6 +393,8 @@ impl Engine {
             heard: vec![0.0; ranks.len()],
             order: (0..ranks.len() as u16).collect(),
             resolved: Default::default(),
+            bass_latched: None,
+            prev_great: 0,
             ranks,
             plays,
             pipes,
@@ -497,6 +506,8 @@ impl Engine {
         self.blows.fill((0, 1.0));
         self.sounding.fill(0);
         self.resolved = Default::default();
+        self.bass_latched = None;
+        self.prev_great = 0;
         (self.over, self.back) = (false, usize::MAX);
         self.cut = false;
         self.rest();
@@ -525,7 +536,7 @@ impl Engine {
     pub fn follow(&mut self) -> Registration {
         let registration = self.registration();
         let c = &self.controls;
-        let asked = (registration, self.held, [c.bass_coupler, c.melody_coupler], c.bass_split);
+        let asked = (registration, self.held, [c.bass_coupler, c.melody_coupler], c.bass_split, c.bass_mode);
         if self.cut || self.over || asked != self.resolved {
             let switched = registration != self.resolved.0;
             self.resolved = asked;
@@ -595,13 +606,49 @@ impl Engine {
             }
         }
         let division = |id: &str| organ.divisions.iter().position(|d| d.id == id);
-        if let Some((from, great)) = division("great").map(|d| (d, held[d])).filter(|g| g.1 != 0) {
-            let lowest = great.trailing_zeros();
-            let bass = (self.controls.bass_coupler && lowest <= self.controls.bass_split.into(), "pedal", lowest);
-            let melody = (self.controls.melody_coupler, "swell", great.ilog2());
-            for (_, to, key) in [bass, melody].into_iter().filter(|c| c.0) {
-                if let Some(to) = division(to) {
-                    route(from, to, 0, 1 << key);
+        let bass_mode = self.controls.bass_mode.unwrap_or(organ.bass_coupler_mode);
+        if let Some(from) = division("great") {
+            let great = held[from];
+            let newly_pressed = great & !self.prev_great;
+            self.prev_great = great;
+            let bass_key = if !self.controls.bass_coupler {
+                self.bass_latched = None;
+                None
+            } else {
+                match bass_mode {
+                    BassCouplerMode::Lowest => {
+                        self.bass_latched = None;
+                        (great != 0).then(|| great.trailing_zeros() as u8).filter(|&k| k <= self.controls.bass_split)
+                    }
+                    BassCouplerMode::NoRetrigger => {
+                        if let Some(latched) = self.bass_latched {
+                            if great >> latched & 1 == 0 || latched > self.controls.bass_split {
+                                self.bass_latched = None;
+                            } else if newly_pressed != 0 {
+                                let new_low = newly_pressed.trailing_zeros() as u8;
+                                if new_low < latched && new_low <= self.controls.bass_split {
+                                    self.bass_latched = Some(new_low);
+                                }
+                            }
+                        }
+                        if self.bass_latched.is_none() && newly_pressed != 0 {
+                            let new_low = newly_pressed.trailing_zeros() as u8;
+                            if new_low <= self.controls.bass_split && u32::from(new_low) <= great.trailing_zeros() {
+                                self.bass_latched = Some(new_low);
+                            }
+                        }
+                        self.bass_latched
+                    }
+                }
+            };
+            if let Some(key) = bass_key {
+                if let Some(to) = division("pedal") {
+                    route(from, to, 0, 1u128 << key);
+                }
+            }
+            if self.controls.melody_coupler && great != 0 {
+                if let Some(to) = division("swell") {
+                    route(from, to, 0, 1u128 << great.ilog2());
                 }
             }
         }

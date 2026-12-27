@@ -18,7 +18,7 @@ const RESCAN: u32 = CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_TEXT | CLAP_PARAM
 #[test]
 fn every_slot_has_a_parameter_of_its_own_and_the_table_starts_as_the_built_in_organ() {
     let ids: Vec<u32> = TABLE.iter().map(|p| p.id).collect();
-    let wanted = (0..7).chain(10..13).chain(20..22).chain(30..41).chain(2200..2208).chain(2100..2116).chain(2000..2064);
+    let wanted = (0..8).chain(10..13).chain(20..22).chain(30..41).chain(2200..2208).chain(2100..2116).chain(2000..2064);
     assert_eq!(ids, wanted.chain(1000..1512).collect::<Vec<_>>());
     let name = |id| TABLE.iter().find(|p| p.id == id).unwrap().name;
     assert_eq!(
@@ -249,6 +249,41 @@ fn the_bass_coupler_stops_at_its_split() {
 }
 
 #[test]
+fn the_bass_mode_parameter_overrides_or_follows_the_model() {
+    let set = |id, value| Send::Param { time: 0, id, value };
+    let mode = TABLE.iter().find(|t| t.id == params::BASS_MODE).unwrap();
+    assert_eq!([0.0, 1.0, 2.0].map(|v| mode.text(v)), ["Model", "Lowest", "No Retrigger"]);
+
+    let mut p = plugin();
+    let mut events: Vec<Send> = [0, 3, 8, 12, 17, 18].map(|i| set(STOP + i, 0.0)).to_vec();
+    events.extend([set(STOP + 18, 1.0), set(params::BASS_COUPLER, 1.0)]);
+    play(&mut p, BLOCK, &events);
+    assert_eq!(value(&p, params::BASS_MODE), 0.0);
+
+    // Default (Model -> Lowest): upward legato F2 -> G2 then lift F2 keeps pedal sounding on G2.
+    play(&mut p, 4096, &[on(1, 41)]);
+    play(&mut p, 4096, &[on(2, 43)]);
+    play(&mut p, 48000, &[off(1, 41)]);
+    let sound = play(&mut p, 8192, &[]).0;
+    assert!(peak(&sound) > 0.001, "Lowest mode retriggers G2 after lifting F2");
+    play(&mut p, 96000, &[off(2, 43)]);
+
+    // Switch live to No Retrigger (2.0): lifting F2 while G2 is held lets pedal die away to silence.
+    play(&mut p, BLOCK, &[set(params::BASS_MODE, 2.0)]);
+    play(&mut p, 4096, &[on(1, 41)]);
+    play(&mut p, 4096, &[on(2, 43)]);
+    play(&mut p, 96000, &[off(1, 41)]);
+    let sound = play(&mut p, 8192, &[]).0;
+    assert!(peak(&sound) < 0.0005, "No Retrigger mode stays silent after lifting F2 while G2 is held");
+    play(&mut p, 4096, &[off(2, 43)]);
+
+    // Saved with the sound.
+    let mut q = plugin();
+    assert!(q.load(&p.save().unwrap()));
+    assert_eq!(value(&q, params::BASS_MODE), 2.0);
+}
+
+#[test]
 fn an_organ_brings_its_own_bass_split() {
     let set = |value| Send::Param { time: 0, id: params::BASS_SPLIT, value };
     let organ = other_organ().replace(r#""bassCouplerTop": 59"#, r#""bassCouplerTop": 48"#);
@@ -292,11 +327,11 @@ fn an_organ_brings_its_own_bass_split() {
 fn a_state_from_before_a_parameter_has_it_at_its_default() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/states/0.1.0");
     for file in ["default-oscairn.state", "full-great-coupled.state", "swell-tremulant.state"] {
-        let added = [params::BASS_COUPLER, params::MELODY_COUPLER, params::SET, params::BASS_SPLIT];
+        let added = [params::BASS_COUPLER, params::MELODY_COUPLER, params::SET, params::BASS_SPLIT, params::BASS_MODE];
         let mut p = plugin();
         play(&mut p, BLOCK, &added.map(|id| Send::Param { time: 0, id, value: 1.0 }));
         assert!(p.load(&std::fs::read(dir.join(file)).unwrap()));
-        assert_eq!(added.map(|id| value(&p, id)), [0.0, 0.0, 0.0, 59.0], "{file}");
+        assert_eq!(added.map(|id| value(&p, id)), [0.0, 0.0, 0.0, 59.0, 0.0], "{file}");
     }
 }
 

@@ -103,7 +103,7 @@
           "place": {
             "x": 2,
             "y": 3,
-            "w": 2,
+            "w": 1,
             "h": 1
           }
         },
@@ -111,6 +111,18 @@
           "element": "stepper",
           "parameter": {
             "id": 6
+          },
+          "place": {
+            "x": 3,
+            "y": 3,
+            "w": 1,
+            "h": 1
+          }
+        },
+        {
+          "element": "stepper",
+          "parameter": {
+            "id": 7
           },
           "place": {
             "x": 4,

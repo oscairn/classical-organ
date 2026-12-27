@@ -140,3 +140,17 @@ fn every_organ_says_where_its_bass_coupler_stops() {
     let engine = Engine::new(Arc::new(with("\"bassCouplerTop\": 48,").unwrap()), vec![], RATE).unwrap();
     assert_eq!(engine.controls.bass_split, 48);
 }
+
+#[test]
+fn bass_coupler_mode_is_optional_and_checked() {
+    use classical_organ_core::BassCouplerMode;
+    assert_eq!(Organ::built_in().bass_coupler_mode, BassCouplerMode::Lowest);
+    let with = |extra: &str| {
+        Organ::read(&BUILT_IN.replacen("\"bassCouplerTop\": 59,", &format!("\"bassCouplerTop\": 59, {extra}"), 1))
+    };
+    assert_eq!(with("\"bassCouplerMode\": \"lowest\",").unwrap().bass_coupler_mode, BassCouplerMode::Lowest);
+    assert_eq!(with("\"bassCouplerMode\": \"noRetrigger\",").unwrap().bass_coupler_mode, BassCouplerMode::NoRetrigger);
+    for bad in ["\"no_retrigger\"", "\"highest\"", "0", "true"] {
+        assert!(with(&format!("\"bassCouplerMode\": {bad},")).is_err(), "{bad}");
+    }
+}

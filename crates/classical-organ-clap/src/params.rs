@@ -2,7 +2,9 @@
 //! The parameters (docs/parameters.md). Their ids are permanent, and a stop, coupler, tremulant or shoe has the one of
 //! its slot in the model, so every slot has a parameter whether the model fills it or not. The names here are the slots'
 //! own: the loaded model's are put over them in `crate::shell`.
-use classical_organ_core::{Controls, Organ, Registration, COUPLERS, ENCLOSURES, GENERALS, STOPS, TREMULANTS};
+use classical_organ_core::{
+    BassCouplerMode, Controls, Organ, Registration, COUPLERS, ENCLOSURES, GENERALS, STOPS, TREMULANTS,
+};
 use oscairn_plugin::sys::oscairn_widget::{
     OSCAIRN_WIDGET_BUTTONS, OSCAIRN_WIDGET_KNOB, OSCAIRN_WIDGET_SLIDER, OSCAIRN_WIDGET_SWITCH,
 };
@@ -16,6 +18,8 @@ pub const BASS_COUPLER: u32 = 4;
 pub const MELODY_COUPLER: u32 = 5;
 /// The highest key the Bass Coupler takes.
 pub const BASS_SPLIT: u32 = 6;
+/// How the Bass Coupler chooses a pedal key: Model, Lowest or No Retrigger.
+pub const BASS_MODE: u32 = 7;
 pub const FLEXIBILITY: u32 = 10;
 pub const INSTABILITY: u32 = 11;
 pub const CHIFF: u32 = 12;
@@ -103,6 +107,7 @@ const fn text(name: &'static [u8]) -> &'static str {
 }
 
 const ON_OFF: &[&str] = &["Off", "On"];
+const BASS_MODES: &[&str] = &["Model", "Lowest", "No Retrigger"];
 /// The keys of a pedalboard, from MIDI key 36.
 const PEDAL_KEYS: &[&str] = &[
     "C2", "C#2", "D2", "D#2", "E2", "F2", "F#2", "G2", "G#2", "A2", "A#2", "B2", "C3", "C#3", "D3", "D#3", "E3", "F3",
@@ -118,7 +123,7 @@ const fn percent(id: u32, name: &'static str, module: &'static str, max: f64, de
     Param::new(id, name, 0.0, max, default).module(module).unit("%").widget(OSCAIRN_WIDGET_KNOB)
 }
 
-const GLOBALS: [Param; 12] = [
+const GLOBALS: [Param; 13] = [
     Param::new(VOLUME, "Volume", -60.0, 12.0, 0.0).module("Main").unit("dB").widget(OSCAIRN_WIDGET_KNOB),
     Param::new(TUNING, "Tuning", 390.0, 470.0, 440.0).module("Main").unit("Hz").widget(OSCAIRN_WIDGET_KNOB),
     percent(CRESCENDO, "Crescendo", "Main", 100.0, 0.0).widget(OSCAIRN_WIDGET_SLIDER).priority(2),
@@ -129,6 +134,7 @@ const GLOBALS: [Param; 12] = [
         .module("Main")
         .labels(PEDAL_KEYS)
         .widget(OSCAIRN_WIDGET_KNOB),
+    Param::new(BASS_MODE, "Bass Mode", 0.0, 2.0, 0.0).module("Main").labels(BASS_MODES).widget(OSCAIRN_WIDGET_KNOB),
     percent(FLEXIBILITY, "Wind Flexibility", "Wind", 200.0, 100.0),
     percent(INSTABILITY, "Pipe Instability", "Wind", 200.0, 100.0),
     percent(CHIFF, "Chiff", "Wind", 200.0, 100.0),
@@ -194,6 +200,13 @@ pub fn apply(c: &mut Controls, id: u32, value: f64) {
         BASS_COUPLER => c.bass_coupler = on,
         MELODY_COUPLER => c.melody_coupler = on,
         BASS_SPLIT => c.bass_split = value as u8,
+        BASS_MODE => {
+            c.bass_mode = match value.round() as i32 {
+                1 => Some(BassCouplerMode::Lowest),
+                2 => Some(BassCouplerMode::NoRetrigger),
+                _ => None,
+            }
+        }
         FLEXIBILITY => c.flexibility = part,
         INSTABILITY => c.instability = part,
         CHIFF => c.chiff = part,
