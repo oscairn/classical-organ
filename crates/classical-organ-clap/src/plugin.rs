@@ -12,6 +12,7 @@ use oscairn_plugin::{Asset, AudioPort, Block, Descriptor, Event, Host, Memory, N
 use oscairn_plugin::{Plugin, Status, VoiceContext, VoiceNote};
 use serde_json::{json, Value};
 
+use crate::denormals::Ftz;
 use crate::model::{resolve, Item, Model, Pistons, Resolved};
 use crate::notes::Notes;
 use crate::params::{self, Slot, TABLE};
@@ -102,7 +103,7 @@ impl ClassicalOrgan {
 
     fn end(&mut self, asked: &Note, cut: bool, block: &Block) {
         let tail = self.engine.as_ref().map_or(0, |e| e.tail());
-        self.notes.off(asked, if cut { (CHOKE_MS * 0.001 * block.rate()) as u32 } else { tail });
+        self.notes.off(asked, if cut { (CHOKE_MS * 0.001 * block.rate()) as u32 } else { tail }, cut);
         self.follow(cut);
     }
 }
@@ -271,6 +272,7 @@ impl Plugin for ClassicalOrgan {
     }
 
     fn render(&mut self, block: &mut Block) {
+        let _ftz = Ftz::new();
         self.adopt(block.params());
         let frames = block.frames() as u32;
         let mut silent = true;
