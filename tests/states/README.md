@@ -15,6 +15,7 @@ against published builds.
 - `0.3.1`: v0.3.1 release (built-in modeled Oscairn classical organ; `oscairn-plugin` CLAP state).
 - `0.4.1`: v0.4.1 release (built-in modeled Oscairn classical organ; `oscairn-plugin` CLAP state).
 - `0.5.1`: v0.5.1 release (built-in modeled Oscairn classical organ; `oscairn-plugin` CLAP state).
+- `0.5.2`: v0.5.2 release (built-in modeled Oscairn classical organ; `oscairn-plugin` CLAP state).
 
 ## The files
 
