@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "oscairn-classical-organ"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "oscairn-classical-organ-core",
  "oscairn-layout",
