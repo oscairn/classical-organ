@@ -49,10 +49,15 @@ impl Notes {
         ending.map_or(Some(note), |a| Some(std::mem::replace(a, new).note))
     }
 
-    /// The keys of the notes `asked` names go up; their notes end in `tail` samples.
-    pub fn off(&mut self, asked: &Note, tail: u32) {
-        for a in self.active.iter_mut().filter(|a| a.left.is_none() && names(asked, &a.note)) {
-            a.left = Some(tail);
+    /// The keys of the notes `asked` names go up; their notes end in `tail` samples. With `cut`, notes already
+    /// releasing are shortened to `tail` too.
+    pub fn off(&mut self, asked: &Note, tail: u32, cut: bool) {
+        for a in self.active.iter_mut().filter(|a| names(asked, &a.note)) {
+            match &mut a.left {
+                None => a.left = Some(tail),
+                Some(left) if cut => *left = (*left).min(tail),
+                Some(_) => {}
+            }
         }
     }
 

@@ -200,8 +200,12 @@ static ENTRY: clap_plugin_entry = clap_plugin_entry {
     get_factory: Some(get_factory),
 };
 
+pub fn plugin_at_rate(rate: f64) -> Result<Harness, String> {
+    Harness::new(&ENTRY, c"org.oscairn.classical-organ", rate, 1024)
+}
+
 pub fn plugin() -> Harness {
-    Harness::new(&ENTRY, c"org.oscairn.classical-organ", RATE, 1024).unwrap()
+    plugin_at_rate(RATE).unwrap()
 }
 
 /// A model document in a folder of its own, as an item the host lists.

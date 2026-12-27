@@ -27,7 +27,9 @@ component Tab inherits Rectangle {
     // The theme has no ink for its red: the farther of its two ends from it.
     property <color> on-danger: abs(root.light(Theme.ink) - root.light(Theme.danger)) > abs(root.light(Theme.background) - root.light(Theme.danger)) ? Theme.ink : Theme.background;
     property <color> lit: root.reed ? root.on-danger : Theme.on-accent;
-    property <length> foot: root.badged ? Theme.small * 1.3 : 0px;
+    property <bool> tight: root.height < 44px * Theme.font-scale;
+    property <bool> show-badges: root.badged && !root.tight;
+    property <length> foot: root.show-badges ? Theme.small * 1.3 : 0px;
     // A small tab keeps room for two lines of its name.
     property <bool> narrow: root.width < 120px * Theme.font-scale;
     property <length> side: root.narrow ? 6px : Theme.pad;
@@ -41,11 +43,11 @@ component Tab inherits Rectangle {
     Text {
         x: root.side;
         y: root.edge;
-        width: root.width - 2 * root.side - root.lamp - Theme.gap;
-        height: root.height - 2 * root.edge - root.foot;
+        width: max(0px, root.width - 2 * root.side - root.lamp - Theme.gap);
+        height: max(0px, root.height - 2 * root.edge - root.foot);
         text: root.name;
         color: root.on ? root.lit : Theme.ink;
-        font-size: root.width > 170px * Theme.font-scale && root.height > 72px * Theme.font-scale ? Theme.body : root.narrow ? Theme.small * 0.85 : Theme.small;
+        font-size: root.width > 170px * Theme.font-scale && root.height > 72px * Theme.font-scale ? Theme.body : (root.narrow || root.tight) ? Theme.small * 0.85 : Theme.small;
         font-weight: root.on ? 700 : 400;
         wrap: word-wrap;
         overflow: elide;
@@ -60,7 +62,7 @@ component Tab inherits Rectangle {
         border-color: Theme.muted;
         background: root.on ? root.lit : transparent;
     }
-    if root.badged: HorizontalLayout {
+    if root.show-badges: HorizontalLayout {
         x: root.side;
         y: root.height - root.edge - root.foot;
         height: root.foot;
@@ -99,8 +101,11 @@ export component StopTabs inherits OscairnWidget {
         return root.there(q * 8) + root.there(q * 8 + 1) + root.there(q * 8 + 2) + root.there(q * 8 + 3)
             + root.there(q * 8 + 4) + root.there(q * 8 + 5) + root.there(q * 8 + 6) + root.there(q * 8 + 7);
     }
-    // Tabs over twice as wide as high, and none too narrow for a name.
-    property <int> columns: max(1, min(Math.floor(root.width / (110px * Theme.font-scale)), Math.ceil(Math.sqrt(max(1, root.count) * (root.width / max(1px, root.height)) / 2.4))));
+    // Tabs over twice as wide as high, and none too narrow for a name (capped at 4 columns on compact screens).
+    property <bool> compact: root.width < 720px;
+    property <length> min-tab-width: (root.compact ? 140px : 110px) * Theme.font-scale;
+    property <int> max-columns: root.compact ? 4 : 8;
+    property <int> columns: max(1, min(root.max-columns, min(Math.floor(root.width / root.min-tab-width), Math.ceil(Math.sqrt(max(1, root.count) * (root.width / max(1px, root.height)) / 2.4)))));
     property <int> rows: max(1, Math.ceil(root.count / root.columns));
 
     pure function said(i: int) -> string { return root.names[i] == "" ? "Stop " + (i + 1) : root.names[i]; }

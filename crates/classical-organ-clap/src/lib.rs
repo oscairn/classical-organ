@@ -7,6 +7,7 @@
 //! - `tabs`: the numbers the layout's stop tab widget draws.
 //! - `model`, `host`: which model plays, and what the host is asked for it.
 //! - `shared`: what passes between the main and the audio thread.
+mod denormals;
 mod host;
 mod model;
 mod notes;

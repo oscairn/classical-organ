@@ -828,3 +828,70 @@ fn a_general_pressed_on_the_rodgers_790c_plays_whole_from_the_first_note() {
     play(&mut p, BLOCK, &[]);
     assert_eq!(pipes(&p), whole);
 }
+
+#[test]
+fn activate_rejects_invalid_sample_rates() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -48_000.0, 7999.0, 768_001.0] {
+        assert!(plugin_at_rate(bad).is_err(), "activate must reject rate {bad}");
+    }
+    for ok in [8000.0, 48_000.0, 768_000.0] {
+        assert!(plugin_at_rate(ok).is_ok(), "activate must accept rate {ok}");
+    }
+}
+
+#[test]
+fn fast_setlist_chokes_and_midi_all_off_under_couplers_leave_zero_stuck_pipes() {
+    let set = |id, value| Send::Param { time: 0, id, value };
+    let couplers = [
+        set(params::COUPLER, 1.0),
+        set(params::BASS_COUPLER, 1.0),
+        set(params::MELODY_COUPLER, 1.0),
+        set(params::TUTTI, 1.0),
+    ];
+
+    // 1. Wildcard CLAP_EVENT_NOTE_CHOKE (id: -1, key: -1) under held chord + couplers + Tutti
+    {
+        let mut p = plugin();
+        play(&mut p, 12000, &couplers);
+        play(&mut p, 12000, &[on(1, 48), on(2, 60), on(3, 64), on(4, 72)]);
+        assert!(pipes(&p) > 20, "expected coupled pipes sounding, got {}", pipes(&p));
+        let (sound, ended, status) = play(&mut p, 960, &[Send::Choke { time: 0, id: -1, key: -1 }]);
+        assert!(peak(&sound[480..]) < 1e-4, "wildcard choke tail {}", peak(&sound[480..]));
+        assert_eq!((ended.len(), status, pipes(&p)), (4, CLAP_PROCESS_SLEEP, 0));
+    }
+
+    // 2. Per-key choke (both held and already releasing) while another key stays held
+    {
+        let mut p = plugin();
+        play(&mut p, 12000, &couplers);
+        play(&mut p, 12000, &[on(1, 48), on(2, 60), on(3, 72)]);
+        let before = pipes(&p);
+        assert!(before > 15);
+        // Release key 48 normally (enters long tail), then choke both key 48 (releasing) and key 72 (held)
+        play(&mut p, BLOCK, &[off(1, 48)]);
+        let (_, ended, status) =
+            play(&mut p, 960, &[Send::Choke { time: 0, id: 1, key: 48 }, Send::Choke { time: 0, id: 3, key: 72 }]);
+        let mut ids: Vec<i32> = ended.iter().map(|e| e.0).collect();
+        ids.sort();
+        assert_eq!(ids, vec![1, 3], "both choked notes must end within 20ms");
+        assert_eq!(status, CLAP_PROCESS_CONTINUE, "held key 60 keeps playing");
+        assert!(pipes(&p) > 0 && pipes(&p) < before);
+        // Now choke the last held key
+        let (sound, ended, status) = play(&mut p, 960, &[Send::Choke { time: 0, id: 2, key: 60 }]);
+        assert!(peak(&sound[480..]) < 1e-4);
+        assert_eq!((ended.len(), status, pipes(&p)), (1, CLAP_PROCESS_SLEEP, 0));
+    }
+
+    // 3. MIDI CC 120 (All Sound Off) and CC 123 (All Notes Off) under held chord + couplers
+    for (cc, wait_frames) in [(120u8, 960usize), (123u8, 192_000usize)] {
+        let mut p = plugin();
+        play(&mut p, 12000, &couplers);
+        play(&mut p, 12000, &[on(1, 48), on(2, 60), on(3, 67)]);
+        assert!(pipes(&p) > 15);
+        let (sound, ended, status) = play(&mut p, wait_frames, &[Send::Midi { time: 0, data: [0xb0, cc, 0] }]);
+        if cc == 120 {
+            assert!(peak(&sound[480..]) < 1e-4, "CC 120 tail {}", peak(&sound[480..]));
+        }
+        assert_eq!((ended.len(), status, pipes(&p)), (3, CLAP_PROCESS_SLEEP, 0), "CC {cc} left stuck pipes");
+    }
+}
