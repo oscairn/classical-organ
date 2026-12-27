@@ -215,6 +215,92 @@ fn the_bass_coupler_takes_no_key_above_its_split() {
 }
 
 #[test]
+fn the_bass_coupler_supports_lowest_and_no_retrigger_modes() {
+    use classical_organ_core::document::BUILT_IN;
+    use classical_organ_core::BassCouplerMode;
+    const F2: u8 = 41;
+    const G2: u8 = 43;
+    const C3: u8 = 48;
+    const E3: u8 = 52;
+    const G3: u8 = 55;
+
+    // Lowest mode: upward legato F2 -> G2 then lift F2 immediately switches pedal to G2.
+    let mut e = built_in();
+    draw(&mut e, &["pd-octave-8"]);
+    e.controls.bass_coupler = true;
+    e.controls.bass_mode = Some(BassCouplerMode::Lowest);
+    press(&mut e, GREAT, &[F2]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), keys(&[F2]));
+    press(&mut e, GREAT, &[G2]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), keys(&[F2]));
+    lift(&mut e, GREAT, &[F2]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), keys(&[G2]));
+    lift(&mut e, GREAT, &[G2]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), 0);
+
+    // NoRetrigger mode: upward legato F2 -> G2 then lift F2 releases pedal (silent) until fresh G2 press.
+    e.controls.bass_mode = Some(BassCouplerMode::NoRetrigger);
+    press(&mut e, GREAT, &[F2]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), keys(&[F2]));
+    press(&mut e, GREAT, &[G2]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), keys(&[F2]));
+    lift(&mut e, GREAT, &[F2]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), 0, "lifting F2 while G2 is held must not retrigger G2");
+    lift(&mut e, GREAT, &[G2]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), 0);
+    press(&mut e, GREAT, &[G2]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), keys(&[G2]), "fresh G2 press latches G2");
+
+    // Downward legato G2 -> F2 immediately switches pedal to F2, and lifting G2 keeps F2 sounding.
+    press(&mut e, GREAT, &[F2]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), keys(&[F2]));
+    lift(&mut e, GREAT, &[G2]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), keys(&[F2]));
+
+    // Lifting upper chord notes keeps latched bass sounding; lifting bass never stutters onto tenor note.
+    press(&mut e, GREAT, &[C3, E3]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), keys(&[F2]));
+    lift(&mut e, GREAT, &[E3]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), keys(&[F2]));
+    press(&mut e, GREAT, &[E3]);
+    lift(&mut e, GREAT, &[F2]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), 0, "lifting bass of chord must not jump to tenor C3");
+    // Pressing a higher note while C3+E3 are held does not latch; pressing a lower note G2 does.
+    press(&mut e, GREAT, &[G3]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), 0);
+    press(&mut e, GREAT, &[G2]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), keys(&[G2]));
+
+    // Turning bass_coupler off or calling silence() clears the latch.
+    e.controls.bass_coupler = false;
+    assert_eq!(sounding(&mut e, "pd-octave-8"), 0);
+    e.controls.bass_coupler = true;
+    assert_eq!(sounding(&mut e, "pd-octave-8"), 0, "re-enabling under held keys waits for a fresh lowest press");
+    e.silence();
+    press(&mut e, GREAT, &[F2]);
+    assert_eq!(sounding(&mut e, "pd-octave-8"), keys(&[F2]));
+
+    // Model default (`bassCouplerMode: "noRetrigger"`) applies when `bass_mode` is `None`, and can be overridden.
+    let doc = BUILT_IN.replacen(
+        "\"bassCouplerTop\": 59,",
+        "\"bassCouplerTop\": 59, \"bassCouplerMode\": \"noRetrigger\",",
+        1,
+    );
+    let mut m = Engine::new(Arc::new(Organ::read(&doc).unwrap()), vec![], RATE).unwrap();
+    draw(&mut m, &["pd-octave-8"]);
+    m.controls.bass_coupler = true;
+    assert_eq!(m.controls.bass_mode, None);
+    press(&mut m, GREAT, &[F2]);
+    assert_eq!(sounding(&mut m, "pd-octave-8"), keys(&[F2]));
+    press(&mut m, GREAT, &[G2]);
+    assert_eq!(sounding(&mut m, "pd-octave-8"), keys(&[F2]));
+    lift(&mut m, GREAT, &[F2]);
+    assert_eq!(sounding(&mut m, "pd-octave-8"), 0, "model default is noRetrigger");
+    m.controls.bass_mode = Some(BassCouplerMode::Lowest);
+    assert_eq!(sounding(&mut m, "pd-octave-8"), keys(&[G2]), "override switches live to Lowest");
+}
+
+#[test]
 fn the_melody_coupler_plays_the_greats_highest_key_on_the_swell() {
     follows_the_outermost_key("sw-viola-8", |e, on| e.controls.melody_coupler = on, [79, 72, 60]);
 }

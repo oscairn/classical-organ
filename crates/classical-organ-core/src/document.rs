@@ -57,6 +57,18 @@ pub enum Kind {
     Reed,
 }
 
+/// How the Bass Coupler chooses a pedal key from the Great's held keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BassCouplerMode {
+    /// Always plays the lowest key currently held on the Great (at or below the Bass Split).
+    #[default]
+    Lowest,
+    /// Rodgers-style: latches only on a fresh lowest key-down at or below the Bass Split; releasing the latched bass
+    /// key while higher keys remain held silences the pedal until a fresh lowest key-down occurs.
+    NoRetrigger,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Speaking {
@@ -254,6 +266,8 @@ pub struct Organ {
     pub generals: Vec<Registration>,
     /// The highest key of the Great its Bass Coupler takes, a MIDI key.
     pub bass_coupler_top: u8,
+    /// How its Bass Coupler chooses a pedal key.
+    pub bass_coupler_mode: BassCouplerMode,
 }
 
 /// The document as written.
@@ -284,6 +298,8 @@ mod raw {
         pub generals: Vec<Vec<String>>,
         #[serde(default = "bass_coupler_top", rename = "bassCouplerTop")]
         pub bass_coupler_top: u8,
+        #[serde(default, rename = "bassCouplerMode")]
+        pub bass_coupler_mode: BassCouplerMode,
     }
 
     fn bass_coupler_top() -> u8 {
@@ -790,6 +806,7 @@ impl Organ {
             crescendo,
             generals,
             bass_coupler_top: d.bass_coupler_top,
+            bass_coupler_mode: d.bass_coupler_mode,
         };
         if organ.modeled_pipes() > MAX_MODELED_PIPES {
             return Err(format!("{} modeled pipes: at most {MAX_MODELED_PIPES}", organ.modeled_pipes()));
