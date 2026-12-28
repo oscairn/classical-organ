@@ -58,3 +58,134 @@ fn process_allocates_nothing() {
     }
     assert_eq!(calls, 0);
 }
+
+#[test]
+fn process_allocates_nothing_while_streaming() {
+    use classical_organ_convert::pack::PackBuilder;
+    use classical_organ_core::document::FORMAT;
+    use std::path::Path;
+
+    // Build a > 64 MiB PCM pack (17 distinct 4 MiB stereo samples) to engage the disk streamer.
+    let mut builder = PackBuilder::new("no-alloc-stream");
+    let mut attack_pcm = Vec::with_capacity(48_000 * 2);
+    for i in 0..48_000 {
+        let s = (12000.0 * (std::f64::consts::TAU * 480.0 * i as f64 / 48000.0).sin()) as i16;
+        attack_pcm.push(s);
+        attack_pcm.push(s);
+    }
+    let attack_id = builder.add(&attack_pcm, 2, 48000).unwrap();
+    let mut filler = vec![0i16; 1_000_000 * 2];
+    let mut filler_ids = Vec::new();
+    for k in 1..=17i16 {
+        filler.fill(k);
+        filler_ids.push(builder.add(&filler, 2, 48000).unwrap());
+    }
+    let pack_path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("no-alloc-stream-{}.osp", std::process::id()));
+    builder.write_to(&pack_path).unwrap();
+
+    // Only key 60 needs to resolve at offset 4096? Use a pack where key 60 is first, or register all via model.
+    // `common::SAMPLE` resolves one sample; instead test core `Engine::with_streams` + `Streamer` directly on the
+    // audio thread with `COUNTING` active!
+    let mut pipes_json = format!(
+        r#"{{"key":60,"attacks":[{{"sample":"{attack_id}","loops":[[12000,24000]]}}],"releases":[{{"sample":"{attack_id}","start":28000}}]}}"#
+    );
+    for (idx, fid) in filler_ids.iter().enumerate() {
+        pipes_json
+            .push_str(&format!(r#",{{"key":{},"attacks":[{{"sample":"{fid}","loops":[[12000,24000]]}}]}}"#, 61 + idx));
+    }
+    let doc = format!(
+        r#"{{"format":"{FORMAT}","version":1,"info":{{"id":"test.no-alloc-stream","name":"NoAllocStream"}},
+        "chests":[{{"id":"c","capacity":100000,"supply":1000000}}],
+        "divisions":[{{"id":"d","name":"Great","channel":1}}],
+        "ranks":[{{"id":"r","source":"sampled","footage":8,"low":60,"high":{},"chest":"c","pipes":[{pipes_json}]}}],
+        "stops":[{{"slot":0,"id":"s","name":"Principal 8'","division":"d","ranks":[{{"rank":"r"}}]}}],"initial":["s"]}}"#,
+        60 + filler_ids.len()
+    );
+    let organ = std::sync::Arc::new(classical_organ_core::Organ::read(&doc).unwrap());
+    let pack = oscairn_sample_io::Pack::open(&pack_path).unwrap();
+    let names = organ.samples();
+    let records: Vec<_> = names
+        .iter()
+        .map(|id| {
+            let want = oscairn_sample_io::loader::parse_id(id.as_bytes()).unwrap();
+            pack.samples().find(|(sid, _)| *sid == want).unwrap().1.check().unwrap()
+        })
+        .collect();
+    let mut decoder = oscairn_sample_io::pack::Decoder::new();
+    let head = 12_000u32;
+    let views: Vec<_> = organ
+        .sample_regions()
+        .into_iter()
+        .map(|reg| {
+            let rec = &records[reg.sample];
+            let info = rec.info();
+            let frames = info.frames - reg.start;
+            let c = info.channels as usize;
+            let mut buf = vec![
+                0i16;
+                (oscairn_sample_playback::view::GUARD_PRE as usize
+                    + head as usize
+                    + oscairn_sample_playback::view::OVERREAD as usize)
+                    * c
+            ];
+            rec.read(
+                reg.start,
+                &mut buf[oscairn_sample_playback::view::GUARD_PRE as usize * c..][..head as usize * c],
+                &mut decoder,
+            )
+            .unwrap();
+            let v = oscairn_sample_playback::SampleView::new(
+                std::sync::Arc::new(buf),
+                frames,
+                head,
+                info.channels as u8,
+                info.rate as f32,
+            )
+            .unwrap();
+            match reg.looped {
+                Some((start, end)) => {
+                    let l = oscairn_sample_playback::view::Loop { start, end };
+                    v.with_loop(l, None).unwrap().with_stream(std::sync::Arc::new(
+                        oscairn_sample_io::streamer::Frames {
+                            record: rec.clone(),
+                            start: reg.start,
+                            head,
+                            stop: end,
+                            looped: Some(l),
+                            tail: false,
+                        },
+                    ))
+                }
+                None => v.with_stream(std::sync::Arc::new(oscairn_sample_io::streamer::Frames {
+                    record: rec.clone(),
+                    start: reg.start,
+                    head,
+                    stop: frames,
+                    looped: None,
+                    tail: true,
+                })),
+            }
+        })
+        .collect();
+    let (streamer, streams) = oscairn_sample_io::Streamer::new().unwrap();
+    let mut engine = classical_organ_core::Engine::with_streams(organ, views, Some(streams), 48000.0).unwrap();
+    let (mut l, mut r) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+
+    let before = CALLS.with(Cell::get);
+    engine.held[0] = 1 << 60;
+    for i in 0..500 {
+        if i == 300 {
+            engine.held[0] = 0;
+        }
+        if i == 450 {
+            engine.held[0] = 1 << 60;
+            engine.cut = true;
+        }
+        engine.render(&mut l, &mut r);
+        if engine.take_wake() {
+            streamer.wake();
+        }
+    }
+    let after = CALLS.with(Cell::get);
+    assert_eq!(after - before, 0, "streaming audio thread must allocate nothing");
+}

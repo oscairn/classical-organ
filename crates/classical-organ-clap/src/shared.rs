@@ -5,24 +5,22 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
-use classical_organ_core::Engine;
-
 use crate::host::Host;
-use crate::model::Model;
+use crate::model::{Model, Playing};
 
-/// A place for one engine. Putting and taking neither lock nor allocate.
+/// A place for one engine (and its optional disk streamer). Putting and taking neither lock nor allocate.
 #[derive(Default)]
-pub struct Place(AtomicPtr<Engine>);
+pub struct Place(AtomicPtr<Playing>);
 
 impl Place {
-    /// Puts `engine` here and gives back the one that was.
-    pub fn put(&self, engine: Option<Box<Engine>>) -> Option<Box<Engine>> {
-        let new = engine.map_or(null_mut(), Box::into_raw);
+    /// Puts `playing` here and gives back the one that was.
+    pub fn put(&self, playing: Option<Box<Playing>>) -> Option<Box<Playing>> {
+        let new = playing.map_or(null_mut(), Box::into_raw);
         let old = self.0.swap(new, Ordering::AcqRel);
         // SAFETY: only `Box::into_raw` above fills the place, and the swap makes this call the pointer's one owner.
         (!old.is_null()).then(|| unsafe { Box::from_raw(old) })
     }
-    pub fn take(&self) -> Option<Box<Engine>> {
+    pub fn take(&self) -> Option<Box<Playing>> {
         self.put(None)
     }
     pub fn is_empty(&self) -> bool {
@@ -74,16 +72,16 @@ impl Shared {
         self.main.lock().unwrap_or_else(PoisonError::into_inner)
     }
     /// An engine for `model` at the active rate; while inactive, at one it is only checked at.
-    pub fn prepare(&self, model: &Model) -> Result<Engine, String> {
+    pub fn prepare(&self, model: &Model) -> Result<Playing, String> {
         let rate = self.main().rate;
         model.engine(rate.unwrap_or(48000.0))
     }
-    /// `model` is the instance's from now on, and `engine` what the audio thread takes up.
-    pub fn publish(&self, model: Model, engine: Engine) {
+    /// `model` is the instance's from now on, and `playing` what the audio thread takes up.
+    pub fn publish(&self, model: Model, playing: Playing) {
         let mut main = self.main();
         main.model = model;
         if main.rate.is_some() {
-            self.pending.put(Some(Box::new(engine)));
+            self.pending.put(Some(Box::new(playing)));
         }
         drop(main);
         if let Some(host) = self.host.get() {

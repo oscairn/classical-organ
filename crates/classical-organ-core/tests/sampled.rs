@@ -188,3 +188,219 @@ fn a_loop_goes_though_its_release_is_shorter_than_its_fade() {
     assert!(peak(&l[3600..]) < 1e-3, "{}", peak(&l[3600..]));
     assert_eq!(e.active(), 0);
 }
+
+/// A synchronous in-memory stream source for deterministic core unit tests.
+struct MockStream {
+    pcm: Vec<i16>,
+    channels: usize,
+    start: u32,
+    head: u32,
+    stop: u32,
+    looped: Option<(u32, u32)>,
+    tail: bool,
+}
+
+fn pump_streams(io: &mut oscairn_sample_playback::StreamsIo, feeds: &mut [(u32, u32, bool)]) {
+    use oscairn_sample_playback::stream::{IoState, STREAMS};
+    use oscairn_sample_playback::view::GUARD_POST;
+
+    for (k, feed) in feeds.iter_mut().enumerate().take(STREAMS) {
+        match io.poll(k) {
+            IoState::Free => continue,
+            IoState::Started => {
+                if let Some(src) = io.source::<MockStream>(k) {
+                    *feed = (src.head, if src.tail { GUARD_POST } else { 0 }, false);
+                } else {
+                    *feed = (0, 0, true);
+                    io.finish(k);
+                }
+            }
+            IoState::Active => {}
+        }
+        while !feed.2 {
+            let (room, _) = io.room(k);
+            if room == 0 {
+                break;
+            }
+            let Some(src) = io.source::<MockStream>(k) else { break };
+            let (at, zeros, _) = *feed;
+            if at < src.stop {
+                let n = room.min((src.stop - at) as usize);
+                let start = (src.start + at) as usize;
+                let ch = src.channels;
+                let mut next_at = at + n as u32;
+                let mut done = false;
+                match src.looped {
+                    Some((ls, le)) if next_at == le => next_at = ls,
+                    None if next_at == src.stop => done = !src.tail,
+                    _ => {}
+                }
+                // Copy out values before borrowing `io` mutably.
+                let slice: Vec<i16> = src.pcm[start * ch..(start + n) * ch].to_vec();
+                io.write(k, n, |f, c| slice[f * ch + c]);
+                *feed = (next_at, zeros, done);
+                if done {
+                    io.finish(k);
+                }
+            } else {
+                let n = room.min(zeros as usize);
+                let rem = zeros - n as u32;
+                let done = rem == 0;
+                io.write(k, n, |_, _| 0);
+                *feed = (at, rem, done);
+                if done {
+                    io.finish(k);
+                }
+            }
+        }
+    }
+}
+
+fn stereo_tone(frames: usize, left_hz: f64, right_hz: f64, level: f64) -> Vec<i16> {
+    let mut out = Vec::with_capacity(frames * 2);
+    for i in 0..frames {
+        let t = i as f64 / 48000.0;
+        out.push((level * (std::f64::consts::TAU * left_hz * t).sin()) as i16);
+        out.push((level * (std::f64::consts::TAU * right_hz * t).sin()) as i16);
+    }
+    out
+}
+
+#[test]
+fn streamed_pipe_is_bit_exact_with_ram_across_attack_loop_and_release_tail() {
+    use oscairn_sample_playback::stream::{streams, STREAMS};
+    use oscairn_sample_playback::view::{Loop, GUARD_PRE, OVERREAD};
+
+    // Stereo attack with loop [4000, 12000] (whole cycles of 480/600 Hz) + in-file release at 14000
+    // + separate stereo release sample for longer holds.
+    let attack_pcm = stereo_tone(26_000, 480.0, 600.0, 14000.0);
+    let rel_pcm = stereo_tone(18_000, 240.0, 320.0, 10000.0);
+
+    let pipe = r#""attacks":[{"sample":"ID0","loops":[[4000,12000]]}],
+        "releases":[{"sample":"ID0","start":14000,"max_hold_ms":200},{"sample":"ID1"}]"#;
+    let text = format!(
+        r#"{{"format":"org.oscairn.classical-organ.model","version":1,"info":{{"id":"stream","name":"Stream"}},
+        "chests":[{{"id":"c","capacity":100000,"supply":1000000}}],
+        "divisions":[{{"id":"d","name":"Great","channel":1}}],
+        "ranks":[{{"id":"s","source":"sampled","footage":8,"low":69,"high":69,"chest":"c","pipes":[{{"key":69,{pipe}}}]}}],
+        "stops":[{{"slot":0,"id":"s","name":"Sampled 8'","division":"d","ranks":[{{"rank":"s"}}]}}],"initial":["s"]}}"#
+    )
+    .replace("ID0", &id(0))
+    .replace("ID1", &id(1));
+    let organ = Arc::new(Organ::read(&text).unwrap());
+
+    // 1. RAM-resident reference engine
+    let ram_views =
+        vec![SampleView::whole(&attack_pcm, 2, 48000.0).unwrap(), SampleView::whole(&rel_pcm, 2, 48000.0).unwrap()];
+    let mut ram = Engine::new(organ.clone(), ram_views, RATE).unwrap();
+
+    // 2. Streamed engine with 4096-frame preloaded heads
+    let head = 4096u32;
+    let make_streamed = |pcm: &[i16], start: u32, looped: Option<(u32, u32)>| {
+        let frames = (pcm.len() / 2) as u32 - start;
+        let mut data = vec![0i16; (GUARD_PRE as usize + head as usize + OVERREAD as usize) * 2];
+        data[GUARD_PRE as usize * 2..][..head as usize * 2]
+            .copy_from_slice(&pcm[start as usize * 2..(start as usize + head as usize) * 2]);
+        let view = SampleView::new(Arc::new(data), frames, head, 2, 48000.0).unwrap();
+        let (stop, tail, view) = match looped {
+            Some((ls, le)) => (le, false, view.with_loop(Loop { start: ls, end: le }, None).unwrap()),
+            None => (frames, true, view),
+        };
+        let src = MockStream { pcm: pcm.to_vec(), channels: 2, start, head, stop, looped, tail };
+        view.with_stream(Arc::new(src))
+    };
+
+    let regions = organ.sample_regions();
+    let stream_views: Vec<SampleView> = regions
+        .iter()
+        .map(|r| {
+            let pcm = if r.sample == 0 { &attack_pcm } else { &rel_pcm };
+            make_streamed(pcm, r.start, r.looped)
+        })
+        .collect();
+    let (s_pool, mut io) = streams(None);
+    let mut feeds = vec![(0u32, 0u32, false); STREAMS];
+    let mut streamed = Engine::with_streams(organ, stream_views, Some(s_pool), RATE).unwrap();
+
+    let mut render_both = |ram: &mut Engine, streamed: &mut Engine, frames: usize| {
+        let (mut rl, mut rr, mut sl, mut sr) =
+            (vec![0.0; frames], vec![0.0; frames], vec![0.0; frames], vec![0.0; frames]);
+        for at in (0..frames).step_by(128) {
+            let n = 128.min(frames - at);
+            pump_streams(&mut io, &mut feeds);
+            ram.render(&mut rl[at..at + n], &mut rr[at..at + n]);
+            streamed.render(&mut sl[at..at + n], &mut sr[at..at + n]);
+            if streamed.take_wake() {
+                pump_streams(&mut io, &mut feeds);
+            }
+        }
+        assert_eq!(rl, sl, "left channel mismatch between RAM and streamed");
+        assert_eq!(rr, sr, "right channel mismatch between RAM and streamed");
+        (sl, sr)
+    };
+
+    // Short hold -> in-file release tail at start=14000 (streamed past head=4096)
+    press(&mut ram, 0, &[69]);
+    press(&mut streamed, 0, &[69]);
+    let (l, _) = render_both(&mut ram, &mut streamed, 8000);
+    assert!(peak(&l[5000..]) > 0.1);
+    lift(&mut ram, 0, &[69]);
+    lift(&mut streamed, 0, &[69]);
+    let (l, _) = render_both(&mut ram, &mut streamed, 16_000);
+    assert!(peak(&l[6000..10000]) > 0.1);
+    assert_eq!((ram.active(), streamed.active()), (0, 0));
+
+    // Long hold -> sustains across multiple streamed loop wraps, then separate streamed release tail
+    press(&mut ram, 0, &[69]);
+    press(&mut streamed, 0, &[69]);
+    let (l, _) = render_both(&mut ram, &mut streamed, 30_000);
+    assert!(peak(&l[20_000..]) > 0.1);
+    lift(&mut ram, 0, &[69]);
+    lift(&mut streamed, 0, &[69]);
+    let (l, _) = render_both(&mut ram, &mut streamed, 22_000);
+    assert!(peak(&l[8000..14000]) > 0.05);
+    assert_eq!((ram.active(), streamed.active()), (0, 0));
+}
+
+#[test]
+fn stream_underrun_fades_cleanly_to_silence_without_clicks_or_stuck_voices() {
+    use oscairn_sample_playback::stream::{streams, IoState, STREAMS};
+    use oscairn_sample_playback::view::{Loop, GUARD_PRE, OVERREAD};
+
+    let pcm = tone(24_000, 16000.0);
+    let head = 4096u32;
+    let pipe = r#""attacks":[{"sample":"ID0","loops":[[4000,12000]]}]"#;
+    let text = format!(
+        r#"{{"format":"org.oscairn.classical-organ.model","version":1,"info":{{"id":"underrun","name":"Underrun"}},
+        "chests":[{{"id":"c","capacity":100000,"supply":1000000}}],
+        "divisions":[{{"id":"d","name":"Great","channel":1}}],
+        "ranks":[{{"id":"s","source":"sampled","footage":8,"low":69,"high":69,"chest":"c","pipes":[{{"key":69,{pipe}}}]}}],
+        "stops":[{{"slot":0,"id":"s","name":"Sampled 8'","division":"d","ranks":[{{"rank":"s"}}]}}],"initial":["s"]}}"#
+    )
+    .replace("ID0", &id(0));
+    let organ = Arc::new(Organ::read(&text).unwrap());
+
+    let mut data = vec![0i16; GUARD_PRE as usize + head as usize + OVERREAD as usize];
+    data[GUARD_PRE as usize..][..head as usize].copy_from_slice(&pcm[..head as usize]);
+    let view = SampleView::new(Arc::new(data), 24_000, head, 1, 48000.0)
+        .unwrap()
+        .with_loop(Loop { start: 4000, end: 12000 }, None)
+        .unwrap()
+        .with_stream(Arc::new(()));
+
+    // Never feed `io`: guaranteed deterministic underrun once playback reaches `head`.
+    let (s_pool, mut io) = streams(None);
+    let mut e = Engine::with_streams(organ, vec![view], Some(s_pool), RATE).unwrap();
+
+    press(&mut e, 0, &[69]);
+    let (l, _) = render(&mut e, 8192);
+    assert!(l.iter().all(|x| x.is_finite()), "underrun produced non-finite output");
+    assert!(peak(&l[1000..3000]) > 0.1, "head should play normally before underrun");
+    assert!(peak(&l[6000..]) < 1e-4, "voice should fade cleanly to silence after underrun: {}", peak(&l[6000..]));
+    assert_eq!(e.active(), 0, "underrun voice must not remain stuck");
+
+    // Polling `io` reclaims the released ring cleanly.
+    for k in 0..STREAMS {
+        assert!(matches!(io.poll(k), IoState::Free), "ring {k} leaked after underrun");
+    }
+}

@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use classical_organ_core::document::FORMAT;
-use classical_organ_core::{Controls, Engine, Organ, Registration, GENERALS};
+use classical_organ_core::{Controls, Organ, Registration, GENERALS};
 use oscairn_plugin::clap_sys::ext::log::{CLAP_LOG_ERROR, CLAP_LOG_WARNING};
 use oscairn_plugin::clap_sys::plugin_features;
 use oscairn_plugin::{Asset, AudioPort, Block, Descriptor, Event, Host, Memory, Note, NotePort, Param, Params};
@@ -13,7 +13,7 @@ use oscairn_plugin::{Plugin, Status, VoiceContext, VoiceNote};
 use serde_json::{json, Value};
 
 use crate::denormals::Ftz;
-use crate::model::{resolve, Item, Model, Pistons, Resolved};
+use crate::model::{resolve, Item, Model, Pistons, Playing, Resolved};
 use crate::notes::Notes;
 use crate::params::{self, Slot, TABLE};
 use crate::shared::Shared;
@@ -29,9 +29,9 @@ const CHOKE_MS: f64 = 8.0;
 pub struct ClassicalOrgan {
     shared: Arc<Shared>,
     /// None until the first block.
-    engine: Option<Box<Engine>>,
+    engine: Option<Box<Playing>>,
     /// The last model's, while its pipes die away.
-    outgoing: Option<Box<Engine>>,
+    outgoing: Option<Box<Playing>>,
     notes: Notes,
     /// The General pistons set by hand, over the model's. Void once `Shared::chosen` says so.
     pistons: [Option<Registration>; GENERALS],
@@ -45,24 +45,24 @@ impl ClassicalOrgan {
         if self.shared.pending.is_empty() || self.outgoing.is_some() || !self.shared.retired.is_empty() {
             return;
         }
-        let Some(mut engine) = self.shared.pending.take() else { return };
-        params::apply_all(&mut engine.controls, params);
-        engine.silence(); // shoes and volume start where they are, not on their way there
-        engine.held = self.notes.held();
-        engine.set_limit(self.voice_limit);
-        if let Some(mut old) = self.engine.replace(engine) {
-            (old.held, old.cut) = ([0; 16], true);
-            old.follow();
+        let Some(mut playing) = self.shared.pending.take() else { return };
+        params::apply_all(&mut playing.engine.controls, params);
+        playing.engine.silence(); // shoes and volume start where they are, not on their way there
+        playing.engine.held = self.notes.held();
+        playing.engine.set_limit(self.voice_limit);
+        if let Some(mut old) = self.engine.replace(playing) {
+            (old.engine.held, old.engine.cut) = ([0; 16], true);
+            old.engine.follow();
             self.outgoing = Some(old);
         }
     }
 
     /// The keys changed. With `cut` the pipes that end do so in a few milliseconds.
     fn follow(&mut self, cut: bool) {
-        if let Some(engine) = &mut self.engine {
-            engine.held = self.notes.held();
-            engine.cut = cut;
-            engine.follow();
+        if let Some(playing) = &mut self.engine {
+            playing.engine.held = self.notes.held();
+            playing.engine.cut = cut;
+            playing.engine.follow();
         }
     }
 
@@ -88,21 +88,22 @@ impl ClassicalOrgan {
     fn recall(&mut self, i: usize, params: &Params) {
         self.adopt(params);
         // without an engine the plugin is not active, and this is the main thread
-        let organ = self.engine.as_ref().map_or_else(|| self.shared.main().model.organ.clone(), |e| e.organ().clone());
+        let organ =
+            self.engine.as_ref().map_or_else(|| self.shared.main().model.organ.clone(), |p| p.engine.organ().clone());
         // a piston neither set nor in the model moves nothing
         if let Some(general) = self.pistons[i].as_ref().or(organ.generals.get(i)) {
             for p in &TABLE {
                 let Some(on) = params::drawn(general, p.id) else { continue };
                 params.set(p.id, f64::from(on));
-                if let Some(engine) = &mut self.engine {
-                    params::apply(&mut engine.controls, p.id, f64::from(on));
+                if let Some(playing) = &mut self.engine {
+                    params::apply(&mut playing.engine.controls, p.id, f64::from(on));
                 }
             }
         }
     }
 
     fn end(&mut self, asked: &Note, cut: bool, block: &Block) {
-        let tail = self.engine.as_ref().map_or(0, |e| e.tail());
+        let tail = self.engine.as_ref().map_or(0, |p| p.engine.tail());
         self.notes.off(asked, if cut { (CHOKE_MS * 0.001 * block.rate()) as u32 } else { tail }, cut);
         self.follow(cut);
     }
@@ -236,8 +237,13 @@ impl Plugin for ClassicalOrgan {
 
     fn reset(&mut self) {
         self.notes.clear();
-        for engine in [&mut self.engine, &mut self.outgoing].into_iter().flatten() {
-            engine.silence();
+        for playing in [&mut self.engine, &mut self.outgoing].into_iter().flatten() {
+            playing.engine.silence();
+            if let Some(streamer) = &playing.streamer {
+                if playing.engine.take_wake() {
+                    streamer.wake();
+                }
+            }
         }
     }
 
@@ -258,8 +264,8 @@ impl Plugin for ClassicalOrgan {
                     }
                     return;
                 }
-                if let Some(engine) = &mut self.engine {
-                    params::apply(&mut engine.controls, id, value);
+                if let Some(playing) = &mut self.engine {
+                    params::apply(&mut playing.engine.controls, id, value);
                 }
             }
             // all sound off, all notes off
@@ -277,13 +283,18 @@ impl Plugin for ClassicalOrgan {
         let frames = block.frames() as u32;
         let mut silent = true;
         if let Some([left, right]) = block.outputs::<2>(0) {
-            for engine in [&mut self.engine, &mut self.outgoing].into_iter().flatten() {
-                engine.render(left, right);
-                silent &= engine.active() == 0;
+            for playing in [&mut self.engine, &mut self.outgoing].into_iter().flatten() {
+                playing.engine.render(left, right);
+                if let Some(streamer) = &playing.streamer {
+                    if playing.engine.take_wake() {
+                        streamer.wake();
+                    }
+                }
+                silent &= playing.engine.active() == 0;
             }
         }
         self.notes.pass(frames, silent, |note, at| block.note_end(note, at));
-        if self.outgoing.as_ref().is_some_and(|old| old.active() == 0) {
+        if self.outgoing.as_ref().is_some_and(|old| old.engine.active() == 0) {
             // the place is empty: `adopt` waits for that before there is an outgoing engine
             self.shared.retired.put(self.outgoing.take());
             if let Some(host) = self.shared.host.get() {
@@ -293,7 +304,7 @@ impl Plugin for ClassicalOrgan {
     }
 
     fn status(&self, _input_silent: bool) -> Status {
-        let sounds = self.engine.as_ref().is_some_and(|e| e.active() > 0) || self.outgoing.is_some();
+        let sounds = self.engine.as_ref().is_some_and(|p| p.engine.active() > 0) || self.outgoing.is_some();
         if sounds || !self.notes.is_empty() || !self.shared.pending.is_empty() {
             Status::Continue
         } else {
@@ -302,7 +313,7 @@ impl Plugin for ClassicalOrgan {
     }
 
     fn tail(&self) -> u32 {
-        self.engine.as_ref().map_or(0, |e| e.tail())
+        self.engine.as_ref().map_or(0, |p| p.engine.tail())
     }
 
     fn on_main_thread(&mut self) {
@@ -378,8 +389,9 @@ impl Plugin for ClassicalOrgan {
     }
 
     fn memory(&self, rate: f64, _max_frames: u32) -> Option<Memory> {
-        let (waves, samples) = self.shared.main().model.bytes(rate as f32);
-        Some(Memory { shared_bytes: waves, context_bytes: Engine::CONTEXT_BYTES as u64, asset_bytes: samples })
+        let main = self.shared.main();
+        let (waves, samples) = main.model.bytes(rate as f32);
+        Some(Memory { shared_bytes: waves, context_bytes: main.model.context_bytes(), asset_bytes: samples })
     }
 
     fn assets(&self, out: &mut Vec<Asset>) {
@@ -400,21 +412,21 @@ impl Plugin for ClassicalOrgan {
         // one sound: the smallest limit given, 0 being none
         let given = contexts.iter().map(|c| c.limit).chain([limit]).filter(|&l| l > 0);
         self.voice_limit = given.min().unwrap_or(0) as usize;
-        if let Some(engine) = &mut self.engine {
-            engine.set_limit(self.voice_limit);
+        if let Some(playing) = &mut self.engine {
+            playing.engine.set_limit(self.voice_limit);
         }
     }
 
     fn active_voices(&self) -> (u32, f64) {
         let engines = [&self.engine, &self.outgoing].into_iter().flatten();
-        (engines.map(|e| e.active()).sum::<usize>() as u32, 0.0)
+        (engines.map(|p| p.engine.active()).sum::<usize>() as u32, 0.0)
     }
 
     fn voice_notes(&self, out: &mut [VoiceNote]) -> usize {
         // a note's pipes are those on its key: a coupler sounds the same key on another division's ranks
         // shortcut: an octave coupler's or an extended rank's pipes on another key count for that key's note, if any
         let mut keys = [(0u32, 0.0f32); 128];
-        for (key, loudness) in [&self.engine, &self.outgoing].into_iter().flatten().flat_map(|e| e.pipes()) {
+        for (key, loudness) in [&self.engine, &self.outgoing].into_iter().flatten().flat_map(|p| p.engine.pipes()) {
             let k = &mut keys[usize::from(key) & 127];
             *k = (k.0 + 1, k.1.max(loudness));
         }

@@ -834,4 +834,44 @@ impl Organ {
         all.dedup();
         all
     }
+
+    /// Every distinct `(sample, start, looped)` region its sampled ranks play, in deterministic order.
+    /// When streaming large banks, each entry maps 1:1 to a [`oscairn_sample_playback::SampleView`] passed to
+    /// [`crate::Engine::with_streams`].
+    pub fn sample_regions(&self) -> Vec<SampleRegion> {
+        let names = self.samples();
+        let find = |id: &str| names.binary_search(&id).expect("sample in organ.samples()");
+        let mut out = Vec::new();
+        for rank in &self.ranks {
+            let Source::Sampled(pipes) = &rank.source else { continue };
+            for p in pipes {
+                for a in &p.attacks {
+                    let sample = find(&a.sample);
+                    if a.loops.is_empty() {
+                        out.push(SampleRegion { sample, start: 0, looped: None });
+                    } else {
+                        for &l in &a.loops {
+                            out.push(SampleRegion { sample, start: 0, looped: Some(l) });
+                        }
+                    }
+                }
+                for r in &p.releases {
+                    out.push(SampleRegion { sample: find(&r.sample), start: r.start, looped: None });
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+/// One region of a sample an organ's sampled pipes play: its index in [`Organ::samples`], its starting frame (`0` for
+/// attacks, `release.start` for releases), and its optional forward loop (`Some((start, end))` for a looped attack,
+/// `None` for a one-shot attack or release).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SampleRegion {
+    pub sample: usize,
+    pub start: u32,
+    pub looped: Option<(u32, u32)>,
 }

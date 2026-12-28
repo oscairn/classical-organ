@@ -18,7 +18,9 @@ oscairn-sample-playback.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+oscairn-classical-organ-convert = { path = "../classical-organ-convert" }
 oscairn-layout.workspace = true
+samplepack.workspace = true
 
 [lints]
 workspace = true
