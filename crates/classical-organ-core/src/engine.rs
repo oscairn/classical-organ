@@ -10,10 +10,11 @@
 //!
 //! Wind, tremulants and enclosures move every [`TICK`] samples, counted from the engine's start and not from the block's,
 //! so the block size does not change the sound.
-use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeSet, format, string::String, sync::Arc, vec, vec::Vec};
 
 use oscairn_sample_playback::math::Real;
-use oscairn_sample_playback::SampleView;
+use oscairn_sample_playback::stream::{OfflineSwitch, POOL_BYTES};
+use oscairn_sample_playback::{Heads, SampleView, Streams, Window};
 
 use crate::document::{BassCouplerMode, Coupler, Organ, Rank, Source, Stop, Wind, BASS_COUPLER_TOP};
 use crate::lanes::{columns, fetch, turn, Floats, Words, LANES};
@@ -219,7 +220,6 @@ pub struct Engine {
     until_tick: usize,
     modeled: Arc<Prepared>,
     sampled: Vec<sampled::Pipe>,
-    samples: Vec<SampleView>,
     /// The organ's ranks, then its compounds.
     ranks: Vec<RankAt>,
     /// By stop: the places in `ranks` it plays and the semitones each is above the key.
@@ -247,7 +247,16 @@ pub struct Engine {
     bass_latched: Option<u8>,
     /// The Great's held keys on the previous [`Engine::resolve`], to detect fresh key-downs.
     prev_great: u128,
+    /// IMPORTANT: `voices` (which may hold `Reader`s pointing into `samples`) MUST be declared before `samples`
+    /// and `streams` so Rust drops `voices` before `samples` and `streams`.
     voices: Vec<Voice>,
+    /// Pinned heap slice so `&SampleView` pointers held by `Reader`s stay valid for the lifetime of `Engine`.
+    samples: Box<[SampleView]>,
+    streams: Option<Streams>,
+    /// One `Heads<4>` per voice main (`2 * v`) and tail (`2 * v + 1`), allocated only when streaming.
+    stream_heads: Option<Box<[Heads<4>]>>,
+    /// Scratch window for streamed reads, allocated only when streaming.
+    stream_window: Option<Box<Window>>,
     active: usize,
     /// Every voice below this one is on.
     free: usize,
@@ -274,11 +283,47 @@ pub struct Engine {
 impl Engine {
     /// Fixed per-instance memory for the engine struct and its pre-allocated voice pool.
     pub const CONTEXT_BYTES: usize = core::mem::size_of::<Self>() + VOICES * core::mem::size_of::<Voice>();
+    /// Additional per-instance memory when streaming from disk (ring pool + voice heads + scratch window).
+    pub const STREAM_CONTEXT_BYTES: usize =
+        POOL_BYTES + VOICES * 2 * core::mem::size_of::<Heads<4>>() + core::mem::size_of::<Window>();
 
-    /// Prepares every pipe for a sample rate. `samples` is the audio of [`Organ::samples`], in that order.
+    /// Prepares every pipe for a sample rate. `samples` is the audio of [`Organ::samples`], in that order, in memory whole.
     pub fn new(organ: Arc<Organ>, samples: Vec<SampleView>, rate: f32) -> Result<Self, String> {
+        Self::build(organ, samples, None, false, rate)
+    }
+
+    /// Prepares every pipe for a sample rate with region-based views matching [`Organ::sample_regions`], optionally
+    /// backed by a [`Streams`] pool for disk streaming.
+    pub fn with_streams(
+        organ: Arc<Organ>,
+        regions: Vec<SampleView>,
+        streams: Option<Streams>,
+        rate: f32,
+    ) -> Result<Self, String> {
+        Self::build(organ, regions, streams, true, rate)
+    }
+
+    fn build(
+        organ: Arc<Organ>,
+        samples: Vec<SampleView>,
+        streams: Option<Streams>,
+        by_regions: bool,
+        rate: f32,
+    ) -> Result<Self, String> {
         if !(8000.0..=768_000.0).contains(&rate) {
             return Err(format!("a sample rate of {rate} Hz"));
+        }
+        let regions = if by_regions { organ.sample_regions() } else { Vec::new() };
+        if by_regions {
+            if samples.len() != regions.len() {
+                return Err(format!("expected {} sample regions, got {}", regions.len(), samples.len()));
+            }
+            for (i, view) in samples.iter().enumerate() {
+                view.check().map_err(|e| format!("sample region {i}: {e}"))?;
+                if view.streams() && streams.is_none() {
+                    return Err("streamed samples require a stream pool".into());
+                }
+            }
         }
         let names = organ.samples();
         let modeled = Prepared::of(&organ, rate);
@@ -304,8 +349,12 @@ impl Engine {
                 }
                 Source::Sampled(list) => {
                     for p in list {
-                        let pipe = sampled::Pipe::new(p, &names, &samples, rate)
-                            .map_err(|e| format!("rank '{}' key {}: {e}", rank.id, p.key))?;
+                        let pipe = if by_regions {
+                            sampled::Pipe::new_regions(p, &names, &regions, &samples, rate)
+                        } else {
+                            sampled::Pipe::new(p, &names, &samples, rate)
+                        }
+                        .map_err(|e| format!("rank '{}' key {}: {e}", rank.id, p.key))?;
                         for release in &pipe.releases {
                             let view = &samples[release.sample as usize];
                             let frames = (view.frames() - release.start) as f32;
@@ -374,6 +423,10 @@ impl Engine {
             random: Random::new(i),
             sound: Sound::Modeled(Modeled { pipe: 0, phase: 0, spoken: 0.0, chiff: 0.0, band: [0.0; 2], drift: 0.0 }),
         };
+        let needs_heads = streams.is_some();
+        let stream_heads =
+            needs_heads.then(|| (0..VOICES * 2).map(|_| Heads::default()).collect::<Vec<_>>().into_boxed_slice());
+        let stream_window = needs_heads.then(|| Box::new(Window::default()));
         let mut engine = Self {
             controls: Controls::default(),
             held: [0; 16],
@@ -383,7 +436,10 @@ impl Engine {
             until_tick: 0,
             modeled,
             sampled,
-            samples,
+            samples: samples.into_boxed_slice(),
+            streams,
+            stream_heads,
+            stream_window,
             ended: vec![0; pipes.len()],
             voice_of: vec![0; pipes.len()],
             blows: vec![(0, 1.0); ranks.len()],
@@ -464,10 +520,26 @@ impl Engine {
     pub fn prepared(&self) -> &Arc<Prepared> {
         &self.modeled
     }
-    /// Bytes of its modeled pipes and of its samples.
+    /// Bytes of its modeled pipes and of its samples (shared sample buffers counted once).
     pub fn bytes(&self) -> (usize, usize) {
-        let samples = self.samples.iter().flat_map(|s| s.buffers()).map(|b| b.len() * 2).sum();
+        let mut seen = BTreeSet::new();
+        let samples = self
+            .samples
+            .iter()
+            .flat_map(SampleView::buffers)
+            .filter(|b| seen.insert(Arc::as_ptr(b) as usize))
+            .map(|b| b.len() * 2)
+            .sum();
         (self.modeled.bytes(), samples)
+    }
+    /// Whether any stream ring changed since the last call; the caller wakes its I/O thread once a block.
+    #[inline]
+    pub fn take_wake(&mut self) -> bool {
+        self.streams.as_mut().is_some_and(Streams::take_wake)
+    }
+    /// Returns the streaming pool's offline render switch, if this engine streams from disk.
+    pub fn offline_switch(&self) -> Option<OfflineSwitch> {
+        self.streams.as_ref().map(Streams::offline_switch)
     }
     /// What sounds for the crescendo and Tutti beside what is drawn, joined with it.
     pub fn registration(&self) -> Registration {
@@ -496,6 +568,12 @@ impl Engine {
     pub fn silence(&mut self) {
         self.held = [0; 16];
         for (v, i) in self.voices.iter_mut().zip(0..) {
+            if let Sound::Sampled(s) = &mut v.sound {
+                s.main.stop(self.streams.as_mut());
+                if let Some(tail) = &mut s.tail {
+                    tail.stop(self.streams.as_mut());
+                }
+            }
             (v.on, v.random) = (false, Random::new(i));
         }
         self.active = 0;
@@ -834,10 +912,33 @@ impl Engine {
                 let p = &self.sampled[pipe as usize];
                 let Some(attack) = p.attack(silence) else { return };
                 let which = p.attacks.iter().position(|a| core::ptr::eq(a, attack)).unwrap_or(0);
-                let main = Play::attack(attack, &mut voice.random);
+                // Release any rings held by a stolen voice before taking a new one.
+                if voice.on {
+                    if let Sound::Sampled(old) = &mut voice.sound {
+                        old.main.stop(self.streams.as_mut());
+                        if let Some(tail) = &mut old.tail {
+                            tail.stop(self.streams.as_mut());
+                        }
+                    }
+                }
+                let head = self.stream_heads.as_deref_mut().map(|h| &mut h[2 * v]);
+                // SAFETY: `self.samples` is a pinned `Box<[SampleView]>` dropped after `self.voices`.
+                let Some(main) =
+                    (unsafe { Play::attack(attack, &self.samples, self.streams.as_mut(), head, &mut voice.random) })
+                else {
+                    return;
+                };
                 Sound::Sampled(Sampled { pipe, attack: which as u8, main, tail: None, left: 1.0 })
             }
         };
+        if sampled.is_none() && voice.on {
+            if let Sound::Sampled(old) = &mut voice.sound {
+                old.main.stop(self.streams.as_mut());
+                if let Some(tail) = &mut old.tail {
+                    tail.stop(self.streams.as_mut());
+                }
+            }
+        }
         let (own, (airflow, sides)) = match sampled {
             None => {
                 let p = &self.modeled.pipes[pipe as usize];
@@ -875,14 +976,19 @@ impl Engine {
     fn release(&mut self, rank: usize, key: u8, spared: bool) {
         let place = self.place(rank, key);
         self.ended[place] = self.now;
+        let v = usize::from(self.voice_of[place]);
         let ours = |v: &&mut Voice| v.on && v.held && usize::from(v.rank) == rank && v.key == key;
-        let last = &mut self.voices[usize::from(self.voice_of[place])];
+        let last = &mut self.voices[v];
         // at most one voice holds a pipe: the one it last started in, or none if it found none free
         let Some(voice) = Some(last).filter(ours) else { return };
         voice.held = false;
         voice.cut = self.cut || spared;
         if let (Sound::Sampled(s), false) = (&mut voice.sound, voice.cut) {
-            s.tail = self.sampled[s.pipe as usize].release(self.now - voice.started).map(Play::release);
+            let head = self.stream_heads.as_deref_mut().map(|h| &mut h[2 * v + 1]);
+            s.tail = self.sampled[s.pipe as usize].release(self.now - voice.started).and_then(|r| {
+                // SAFETY: `self.samples` is a pinned `Box<[SampleView]>` dropped after `self.voices`.
+                unsafe { Play::release(r, &self.samples, self.streams.as_mut(), head) }
+            });
         }
     }
 
@@ -941,11 +1047,21 @@ impl Engine {
                     v.held || v.envelope > 0.0
                 }
                 Sound::Sampled(s) => {
+                    if !v.held && v.envelope == 0.0 {
+                        // Attack finished crossfading into release: free its stream ring immediately.
+                        s.main.stop(self.streams.as_mut());
+                    }
                     let main = v.envelope > 0.0 && !s.main.ended(&self.samples);
                     s.left > SILENCE && (main || s.tail.as_ref().is_some_and(|t| !t.ended(&self.samples)))
                 }
             };
             if !going {
+                if let Sound::Sampled(s) = &mut v.sound {
+                    s.main.stop(self.streams.as_mut());
+                    if let Some(tail) = &mut s.tail {
+                        tail.stop(self.streams.as_mut());
+                    }
+                }
                 v.on = false;
                 self.active -= 1;
                 self.free = self.free.min(i);
@@ -1007,10 +1123,35 @@ impl Engine {
                     }
                     if v.held || v.envelope > 0.0 {
                         let loops = &p.attacks[usize::from(s.attack)].loops;
-                        s.main.add(&self.samples, loops, &mut v.random, ratio, &mut both[..n], |i| fade[i]);
+                        let head = self.stream_heads.as_deref_mut().map(|h| &mut h[2 * i]);
+                        s.main.add(
+                            &self.samples,
+                            loops,
+                            self.streams.as_mut(),
+                            head,
+                            self.stream_window.as_deref_mut(),
+                            &mut v.random,
+                            ratio,
+                            &mut both[..n],
+                            |k| fade[k],
+                        );
                     }
                     if let Some(tail) = &mut s.tail {
-                        tail.add(&self.samples, &[], &mut v.random, ratio, &mut both[..n], |i| 1.0 - fade[i]);
+                        let head = self.stream_heads.as_deref_mut().map(|h| &mut h[2 * i + 1]);
+                        tail.add(
+                            &self.samples,
+                            &[],
+                            self.streams.as_mut(),
+                            head,
+                            self.stream_window.as_deref_mut(),
+                            &mut v.random,
+                            ratio,
+                            &mut both[..n],
+                            |k| 1.0 - fade[k],
+                        );
+                    }
+                    if s.main.underrun() || s.tail.as_ref().is_some_and(Play::underrun) {
+                        v.cut = true;
                     }
                     for ((l, r), x) in left.iter_mut().zip(right).zip(&both[..n]) {
                         s.left -= if v.cut { s.left * self.cut_step } else { 0.0 };
@@ -1124,6 +1265,21 @@ impl Engine {
                 for (out, level) in buses[bus].iter_mut().zip(level) {
                     let out: &mut [f32; 4] = (&mut out[at..at + 4]).try_into().expect("four");
                     *out = (Floats::new(*out) + x * level).array();
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        if let Some(streams) = self.streams.as_mut() {
+            for v in &mut self.voices[..self.top] {
+                if let Sound::Sampled(s) = &mut v.sound {
+                    s.main.stop(Some(streams));
+                    if let Some(tail) = &mut s.tail {
+                        tail.stop(Some(streams));
+                    }
                 }
             }
         }

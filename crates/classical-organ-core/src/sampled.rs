@@ -6,14 +6,15 @@
 //! every jump is one its maker cut and a long chord does not repeat audibly. A loop is drawn from the ones that end past
 //! where the pipe is: loops that overlap keep them all in play, one that starts past the others' ends keeps the pipe.
 //!
-//! shortcut: samples are in memory whole ([`SampleView`]). The Sampler's `Reader` streams but knows one loop a region and
-//! cannot be moved to a frame; ranks stream once it does.
+//! Small banks stay 100% RAM-resident with zero streaming overhead; large banks preload only the attack/release heads
+//! and stream loops and release tails through `oscairn-sample-playback`'s [`Reader`] and [`Streams`].
 use alloc::{format, string::String, vec::Vec};
 
+use oscairn_sample_playback::simd::Vf;
 use oscairn_sample_playback::view::GUARD_PRE;
-use oscairn_sample_playback::SampleView;
+use oscairn_sample_playback::{Heads, Hermite, Reader, SampleView, Streams, Window, PIECE};
 
-use crate::document::SampledPipe;
+use crate::document::{SampleRegion, SampledPipe};
 use crate::pipe::cubic;
 use crate::{gain, ratio, Random};
 
@@ -22,14 +23,18 @@ const MAX_STEP: f32 = 32.0;
 
 #[derive(Clone, Debug)]
 pub struct Attack {
+    /// View index in `Engine::samples` when RAM-resident (`loop_views` empty), or for one-shot attacks.
     pub sample: u32,
     pub loops: Vec<(u32, u32)>,
+    /// In region/streaming mode, one view index per entry in `loops`. Empty in whole-sample RAM mode.
+    pub loop_views: Vec<u32>,
     pub max_silence: u64,
 }
 
 #[derive(Clone, Debug)]
 pub struct Release {
     pub sample: u32,
+    /// Frame offset within `views[sample]`. In region/streaming mode the region starts at the release frame (`0`).
     pub start: u32,
     pub max_hold: u64,
 }
@@ -49,7 +54,7 @@ fn choose<T>(list: &[T], time: u64, limit: impl Fn(&T) -> u64) -> Option<&T> {
 }
 
 impl Pipe {
-    /// `names`: [`crate::Organ::samples`], and `views` their audio.
+    /// Whole-sample RAM mode: `names` is [`crate::Organ::samples`], and `views` their whole audio in memory.
     pub fn new(p: &SampledPipe, names: &[&str], views: &[SampleView], rate: f32) -> Result<Self, String> {
         let find = |id: &str| -> Result<(u32, &SampleView), String> {
             let i = names.iter().position(|n| *n == id).filter(|&i| i < views.len());
@@ -66,7 +71,12 @@ impl Pipe {
             if let Some(l) = a.loops.iter().find(|l| l.1 > view.frames()) {
                 return Err(format!("a loop to frame {} of sample {}, which has {}", l.1, a.sample, view.frames()));
             }
-            attacks.push(Attack { sample, loops: a.loops.clone(), max_silence: time(a.max_silence_ms) });
+            attacks.push(Attack {
+                sample,
+                loops: a.loops.clone(),
+                loop_views: Vec::new(),
+                max_silence: time(a.max_silence_ms),
+            });
         }
         let mut releases = Vec::with_capacity(p.releases.len());
         for r in &p.releases {
@@ -84,6 +94,71 @@ impl Pipe {
         Ok(Self { tune: ratio(p.tune), level: gain(p.level), attacks, releases })
     }
 
+    /// Region/streaming mode: `regions` is [`crate::Organ::sample_regions`], and `views` are 1:1 with `regions`.
+    pub fn new_regions(
+        p: &SampledPipe,
+        names: &[&str],
+        regions: &[SampleRegion],
+        views: &[SampleView],
+        rate: f32,
+    ) -> Result<Self, String> {
+        let find_name = |id: &str| -> Result<usize, String> {
+            names.iter().position(|n| *n == id).ok_or_else(|| format!("sample {id} is not loaded"))
+        };
+        let find_region = |reg: SampleRegion, id: &str| -> Result<(u32, &SampleView), String> {
+            let i = regions
+                .binary_search(&reg)
+                .ok()
+                .filter(|&i| i < views.len())
+                .ok_or_else(|| format!("sample {id} region is not loaded"))?;
+            Ok((i as u32, &views[i]))
+        };
+        let time = |ms: Option<f32>| ms.map_or(u64::MAX, |ms| (ms * 0.001 * rate) as u64);
+        let mut attacks = Vec::with_capacity(p.attacks.len());
+        for a in &p.attacks {
+            let sample_idx = find_name(&a.sample)?;
+            if a.loops.is_empty() {
+                let (view_idx, _) =
+                    find_region(SampleRegion { sample: sample_idx, start: 0, looped: None }, &a.sample)?;
+                attacks.push(Attack {
+                    sample: view_idx,
+                    loops: Vec::new(),
+                    loop_views: Vec::new(),
+                    max_silence: time(a.max_silence_ms),
+                });
+            } else {
+                let mut loop_views = Vec::with_capacity(a.loops.len());
+                for &l in &a.loops {
+                    let (view_idx, view) =
+                        find_region(SampleRegion { sample: sample_idx, start: 0, looped: Some(l) }, &a.sample)?;
+                    if l.1 > view.frames() {
+                        return Err(format!(
+                            "a loop to frame {} of sample {}, which has {}",
+                            l.1,
+                            a.sample,
+                            view.frames()
+                        ));
+                    }
+                    loop_views.push(view_idx);
+                }
+                attacks.push(Attack {
+                    sample: loop_views[0],
+                    loops: a.loops.clone(),
+                    loop_views,
+                    max_silence: time(a.max_silence_ms),
+                });
+            }
+        }
+        let mut releases = Vec::with_capacity(p.releases.len());
+        for r in &p.releases {
+            let sample_idx = find_name(&r.sample)?;
+            let (view_idx, _) =
+                find_region(SampleRegion { sample: sample_idx, start: r.start, looped: None }, &r.sample)?;
+            releases.push(Release { sample: view_idx, start: 0, max_hold: time(r.max_hold_ms) });
+        }
+        Ok(Self { tune: ratio(p.tune), level: gain(p.level), attacks, releases })
+    }
+
     /// The attack for a pipe silent for `silence` samples.
     pub fn attack(&self, silence: u64) -> Option<&Attack> {
         choose(&self.attacks, silence, |a| a.max_silence)
@@ -94,44 +169,138 @@ impl Pipe {
     }
 }
 
-/// A place in a sample.
-#[derive(Clone, Copy, Debug)]
+/// A place in a sample, either RAM-resident (direct buffer read) or streamed via [`Reader`].
 pub struct Play {
     sample: u32,
     frame: u32,
     fraction: f32,
-    /// The loop it plays round, `start == end` for none.
+    /// The loop it plays round in RAM mode, `start == end` for none.
     looped: (u32, u32),
+    /// Present when reading through `oscairn-sample-playback`'s [`Reader`] (streamed or partial-head view).
+    reader: Option<Reader>,
+    /// Set if the stream fell behind; the engine fades the voice cleanly.
+    underrun: bool,
 }
 
 impl Play {
-    pub(crate) fn attack(a: &Attack, random: &mut Random) -> Self {
-        Self { sample: a.sample, frame: 0, fraction: 0.0, looped: draw(&a.loops, 0, random) }
+    /// Starts an attack.
+    ///
+    /// # Safety
+    /// `views` must remain alive and pinned in place until `self` is dropped or replaced.
+    pub(crate) unsafe fn attack(
+        a: &Attack,
+        views: &[SampleView],
+        streams: Option<&mut Streams>,
+        head: Option<&mut Heads<4>>,
+        random: &mut Random,
+    ) -> Option<Self> {
+        let (sample, looped) = if a.loop_views.is_empty() {
+            (a.sample, draw(&a.loops, 0, random))
+        } else {
+            let k = draw_index(&a.loops, 0, random).unwrap_or(0);
+            (a.loop_views[k], a.loops[k])
+        };
+        let view = &views[sample as usize];
+        if !view.streams() && view.head() == view.frames() {
+            return Some(Self { sample, frame: 0, fraction: 0.0, looped, reader: None, underrun: false });
+        }
+        let streams = streams?;
+        // SAFETY: caller guarantees `views` stays alive and in place until `self` is dropped/replaced.
+        let reader = unsafe { Reader::start(view, streams) }?;
+        if let Some(head) = head {
+            head.start(0);
+        }
+        Some(Self { sample, frame: 0, fraction: 0.0, looped: (0, 0), reader: Some(reader), underrun: false })
     }
-    pub fn release(r: &Release) -> Self {
-        Self { sample: r.sample, frame: r.start, fraction: 0.0, looped: (0, 0) }
+
+    /// Starts a release.
+    ///
+    /// # Safety
+    /// `views` must remain alive and pinned in place until `self` is dropped or replaced.
+    pub(crate) unsafe fn release(
+        r: &Release,
+        views: &[SampleView],
+        streams: Option<&mut Streams>,
+        head: Option<&mut Heads<4>>,
+    ) -> Option<Self> {
+        let view = &views[r.sample as usize];
+        if !view.streams() && view.head() == view.frames() {
+            return Some(Self {
+                sample: r.sample,
+                frame: r.start,
+                fraction: 0.0,
+                looped: (0, 0),
+                reader: None,
+                underrun: false,
+            });
+        }
+        let streams = streams?;
+        // SAFETY: caller guarantees `views` stays alive and in place until `self` is dropped/replaced.
+        let reader = unsafe { Reader::start(view, streams) }?;
+        if let Some(head) = head {
+            head.start(0);
+        }
+        Some(Self { sample: r.sample, frame: 0, fraction: 0.0, looped: (0, 0), reader: Some(reader), underrun: false })
+    }
+
+    /// Releases any held stream ring back to the I/O thread.
+    pub fn stop(&mut self, streams: Option<&mut Streams>) {
+        if let (Some(reader), Some(streams)) = (&mut self.reader, streams) {
+            reader.stop(streams);
+        }
+        self.reader = None;
     }
 
     /// Past a one-shot's last frame.
     pub fn ended(&self, views: &[SampleView]) -> bool {
-        self.looped.0 == self.looped.1 && self.frame >= views[self.sample as usize].frames()
+        match &self.reader {
+            Some(reader) => reader.ended(),
+            None => self.looped.0 == self.looped.1 && self.frame >= views[self.sample as usize].frames(),
+        }
+    }
+
+    /// Whether the underlying stream fell behind and the voice should fade out.
+    pub fn underrun(&self) -> bool {
+        self.underrun
     }
 
     /// Adds `gain(i)` times the sample to `out`, left and right, moving on by `ratio` times its own rate for each frame.
     /// `loops` is its attack's.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn add(
         &mut self,
         views: &[SampleView],
         loops: &[(u32, u32)],
+        streams: Option<&mut Streams>,
+        head: Option<&mut Heads<4>>,
+        window: Option<&mut Window>,
         random: &mut Random,
         ratio: f32,
         out: &mut [[f32; 2]],
         mut gain: impl FnMut(usize) -> f32,
     ) {
         let view = &views[self.sample as usize];
-        let Some(data) = view.buffers().next() else { return };
         let c = usize::from(view.channels());
-        let step = (ratio * view.rate()).min(MAX_STEP);
+        let step = (ratio * view.rate()).clamp(0.0, MAX_STEP);
+        if let Some(reader) = &mut self.reader {
+            if reader.ended() || out.is_empty() {
+                return;
+            }
+            let (Some(streams), Some(head), Some(window)) = (streams, head, window) else {
+                self.underrun = true;
+                return;
+            };
+            let late = if c == 2 {
+                add_streamed::<2>(reader, streams, head, window, step, out, gain)
+            } else {
+                add_streamed::<1>(reader, streams, head, window, step, out, gain)
+            };
+            if late {
+                self.underrun = true;
+            }
+            return;
+        }
+        let Some(data) = view.buffers().next() else { return };
         let (looped, frames) = (self.looped.0 != self.looped.1, view.frames());
         for (i, out) in out.iter_mut().enumerate() {
             if !looped && self.frame >= frames {
@@ -162,12 +331,55 @@ impl Play {
     }
 }
 
+fn add_streamed<const C: usize>(
+    reader: &mut Reader,
+    streams: &mut Streams,
+    head: &mut Heads<4>,
+    window: &mut Window,
+    step: f32,
+    out: &mut [[f32; 2]],
+    mut gain: impl FnMut(usize) -> f32,
+) -> bool {
+    let mut offset = 0;
+    let mut late = false;
+    let scale = Vf::splat(1.0 / 32768.0);
+    while offset < out.len() {
+        let n = (out.len() - offset).min(PIECE);
+        head.set_step(0, f64::from(step), 0, true);
+        let b0 = head.feed::<Hermite, C>(0, reader, streams, n, window);
+        let bases = [b0, head.idle::<C>(1), head.idle::<C>(2), head.idle::<C>(3)];
+        let mut buf = [[Vf::zero(); PIECE]; C];
+        // SAFETY: `bases` came from `feed`/`idle` for `Hermite`, `C`, and `n <= PIECE`; `o = 0`, `W = 4`.
+        unsafe {
+            head.fetch::<Hermite, C>(0, n, &bases, || scale, &mut buf);
+        }
+        for i in 0..n {
+            let g = gain(offset + i);
+            let l = g * buf[0][i].to_array()[0];
+            let r = if C == 2 { g * buf[1][i].to_array()[0] } else { l };
+            out[offset + i][0] += l;
+            out[offset + i][1] += r;
+        }
+        if reader.late() {
+            reader.give_up();
+            late = true;
+        }
+        offset += n;
+    }
+    late
+}
+
 /// One of the loops that end after `frame`, at random; none: no loop.
 fn draw(loops: &[(u32, u32)], frame: u32, random: &mut Random) -> (u32, u32) {
-    let ahead = || loops.iter().filter(|l| l.1 > frame);
+    draw_index(loops, frame, random).map_or((0, 0), |i| loops[i])
+}
+
+/// Index of one of the loops that end after `frame`, at random.
+fn draw_index(loops: &[(u32, u32)], frame: u32, random: &mut Random) -> Option<usize> {
+    let ahead = || loops.iter().enumerate().filter(|(_, l)| l.1 > frame).map(|(i, _)| i);
     match ahead().count() {
-        0 => (0, 0),
-        1 => ahead().next().copied().unwrap_or_default(),
-        n => ahead().nth(random.bits() as usize % n).copied().unwrap_or_default(),
+        0 => None,
+        1 => ahead().next(),
+        n => ahead().nth(random.bits() as usize % n),
     }
 }

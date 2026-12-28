@@ -29,7 +29,7 @@ pub mod sampled;
 
 use oscairn_sample_playback::math::Real;
 
-pub use document::{BassCouplerMode, Organ};
+pub use document::{BassCouplerMode, Organ, SampleRegion};
 pub use engine::{Controls, Engine};
 pub use prepared::Prepared;
 pub use registration::{Registration, StopSet};
