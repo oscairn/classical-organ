@@ -16,6 +16,7 @@ against published builds.
 - `0.4.1`: v0.4.1 release (built-in modeled Oscairn classical organ; `oscairn-plugin` CLAP state).
 - `0.5.1`: v0.5.1 release (built-in modeled Oscairn classical organ; `oscairn-plugin` CLAP state).
 - `0.5.2`: v0.5.2 release (built-in modeled Oscairn classical organ; `oscairn-plugin` CLAP state).
+- `0.6.0`: v0.6.0 release (Rodgers-style No Retrigger Bass Coupler mode, RT audio hardening, and compact layout).
 
 ## The files
 
