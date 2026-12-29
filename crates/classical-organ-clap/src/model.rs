@@ -12,7 +12,7 @@ use oscairn_plugin::sys::oscairn_item;
 use oscairn_sample_io::loader::{HEAD_FRAMES, MAX_LOOP_BODY};
 use oscairn_sample_io::pack::{Decoder, Record};
 use oscairn_sample_io::streamer::Frames;
-use oscairn_sample_io::Streamer;
+use oscairn_sample_io::{default_ring_budget, Streamer};
 use oscairn_sample_playback::view::{Loop, GUARD_POST, GUARD_PRE, OVERREAD};
 use oscairn_sample_playback::SampleView;
 
@@ -23,6 +23,14 @@ const SUFFIX: &str = "oorgan-model";
 const DOCUMENT: &str = "model.json";
 /// Preload window (~250 ms) kept in RAM for streamed pipe attacks and release tails.
 const PRELOAD_SECONDS: f64 = 0.25;
+/// Default stream ring pool capacities (embedded Linux ARM/AArch64 vs desktop), capped by `OSCAIRN_MAX_STREAM_RINGS`.
+pub const EMBEDDED_STREAM_RINGS: usize = 256;
+pub const DESKTOP_STREAM_RINGS: usize = 512;
+
+/// Active stream ring pool capacity for this platform and environment.
+pub fn stream_rings() -> usize {
+    default_ring_budget(EMBEDDED_STREAM_RINGS, DESKTOP_STREAM_RINGS)
+}
 
 /// An engine paired with the optional disk streamer serving its rings.
 /// Dropped on the main thread so `Streamer::drop` never runs on the audio thread.
@@ -195,7 +203,9 @@ impl Model {
     }
     pub fn engine(&self, rate: f32) -> Result<Playing, String> {
         if self.samples.streams() {
-            let (streamer, streams) = Streamer::new().map_err(|e| format!("cannot start sample streamer: {e}"))?;
+            let rings = stream_rings();
+            let (streamer, streams) =
+                Streamer::with_capacity(rings).map_err(|e| format!("cannot start sample streamer: {e}"))?;
             let engine = Engine::with_streams(self.organ.clone(), self.samples.views.clone(), Some(streams), rate)?;
             Ok(Playing { engine, streamer: Some(streamer) })
         } else {
@@ -214,7 +224,8 @@ impl Model {
     }
     /// Per-instance context bytes (voice pool, plus streaming ring pool & heads when streaming).
     pub fn context_bytes(&self) -> u64 {
-        Engine::CONTEXT_BYTES as u64 + if self.samples.streams() { Engine::STREAM_CONTEXT_BYTES as u64 } else { 0 }
+        Engine::CONTEXT_BYTES as u64
+            + if self.samples.streams() { Engine::stream_context_bytes(stream_rings()) as u64 } else { 0 }
     }
 }
 
@@ -552,6 +563,216 @@ mod tests {
         let ptrs: BTreeSet<usize> =
             samples.views.iter().flat_map(SampleView::buffers).map(|b| Arc::as_ptr(b) as usize).collect();
         assert_eq!(ptrs.len(), 1, "all 3 loop views must share one preloaded head buffer");
+    }
+
+    #[test]
+    fn ring_stealing_on_small_pool_steals_release_tails_without_drops_or_underruns() {
+        let attack = stereo_tone(64_000, 440.0, 550.0, 12000.0);
+        let release = stereo_tone(36_000, 220.0, 330.0, 9000.0);
+        let (pack, ids) = write_pack("ring-steal-16", &[(&attack, 2, 48000), (&release, 2, 48000)]);
+
+        let pipes_json: Vec<String> = (48..72)
+            .map(|key| {
+                format!(
+                    r#"{{"key":{key},"attacks":[{{"sample":"{}","loops":[[12000,44000]]}}],"releases":[{{"sample":"{}"}}]}}"#,
+                    ids[0], ids[1]
+                )
+            })
+            .collect();
+        let doc = format!(
+            r#"{{"format":"{FORMAT}","version":1,"info":{{"id":"test.ring-steal","name":"Ring Steal"}},
+            "chests":[{{"id":"c","capacity":100000,"supply":1000000}}],
+            "divisions":[{{"id":"d","name":"Great","channel":1}}],
+            "ranks":[{{"id":"r","source":"sampled","footage":8,"low":48,"high":71,"chest":"c","pipes":[{}]}}],
+            "stops":[{{"slot":0,"id":"s","name":"Principal 8'","division":"d","ranks":[{{"rank":"r"}}]}}],"initial":["s"]}}"#,
+            pipes_json.join(",")
+        );
+        let organ = Arc::new(Organ::read(&doc).unwrap());
+        let samples = load_samples(&organ, resolve_from(&pack)).unwrap();
+        assert!(samples.streams());
+
+        let (streamer, streams) = Streamer::with_capacity(16).unwrap();
+        let mut engine = Engine::with_streams(organ, samples.views, Some(streams), 48_000.0).unwrap();
+        assert_eq!(engine.stream_rings(), 16);
+        engine.offline_switch().unwrap().set(true);
+
+        let render_blocks = |engine: &mut Engine, frames: usize| {
+            let mut l = [0.0f32; 128];
+            let mut r = [0.0f32; 128];
+            let mut peak = 0.0f32;
+            let mut done = 0;
+            while done < frames {
+                let n = 128.min(frames - done);
+                l[..n].fill(0.0);
+                r[..n].fill(0.0);
+                engine.render(&mut l[..n], &mut r[..n]);
+                if engine.take_wake() {
+                    streamer.wake();
+                }
+                for &x in l[..n].iter().chain(&r[..n]) {
+                    assert!(x.is_finite(), "non-finite sample during ring stealing");
+                    peak = peak.max(x.abs());
+                }
+                done += n;
+            }
+            peak
+        };
+
+        // Phase 1: Play 16 notes (fills all 16 rings) past the 12,000-frame preload head into streamed loops.
+        let mut chord16 = 0u128;
+        for k in 48..64 {
+            chord16 |= 1u128 << k;
+        }
+        engine.held[0] = chord16;
+        let p1 = render_blocks(&mut engine, 20_000);
+        assert!(p1 > 0.01);
+        assert_eq!(engine.active(), 16);
+
+        // Phase 2: Release 12 notes (keys 48..60) into streamed release tails while keeping 4 notes (60..64) held.
+        // Render 6,000 frames (~125 ms) so the 12 attacks finish crossfading and all 16 rings are occupied
+        // (12 release tails + 4 held attacks).
+        let mut hold4 = 0u128;
+        for k in 60..64 {
+            hold4 |= 1u128 << k;
+        }
+        engine.held[0] = hold4;
+        render_blocks(&mut engine, 6_000);
+        assert_eq!(engine.active(), 16, "all 12 release tails + 4 held notes should be active");
+
+        // Phase 3: Press 8 NEW notes (keys 64..72) while 4 remain held and 12 are releasing (24 pipes on 16 rings).
+        // New notes must steal the oldest releasing tails cleanly: 0 dropped new notes, 0 underruns!
+        let mut hold12 = hold4;
+        for k in 64..72 {
+            hold12 |= 1u128 << k;
+        }
+        engine.held[0] = hold12;
+        let p3 = render_blocks(&mut engine, 24_000);
+        assert!(p3 > 0.01);
+        let active_keys: BTreeSet<u8> = engine.pipes().map(|(k, _)| k).collect();
+        for k in 60..72u8 {
+            assert!(
+                active_keys.contains(&k),
+                "held/new key {k} was dropped or underran during ring stealing (active_keys={active_keys:?})"
+            );
+        }
+
+        // Phase 4: Release everything and drain to 0 active voices (no leaked rings).
+        engine.held[0] = 0;
+        render_blocks(&mut engine, 44_000);
+        assert_eq!(engine.active(), 0, "all voices must finish cleanly after release");
+
+        // Verify all 16 rings are reusable after stealing (zero leaked rings).
+        engine.held[0] = chord16;
+        render_blocks(&mut engine, 20_000);
+        assert_eq!(engine.active(), 16, "all 16 rings must be free and reusable");
+    }
+
+    #[test]
+    fn full_tutti_160_pipe_chord_starts_all_pipes_with_zero_drops_and_zero_underruns() {
+        const RANKS: usize = 16;
+        const KEYS: usize = 10;
+        const BASE_KEY: u8 = 48;
+
+        let attack = stereo_tone(48_000, 440.0, 443.0, 10000.0);
+        let release = stereo_tone(20_000, 220.0, 221.0, 8000.0);
+        let (pack, ids) = write_pack("tutti-160", &[(&attack, 2, 48000), (&release, 2, 48000)]);
+
+        let mut ranks_json = Vec::with_capacity(RANKS);
+        let mut stops_json = Vec::with_capacity(RANKS);
+        let mut initial_json = Vec::with_capacity(RANKS);
+        for r in 0..RANKS {
+            let pipes_json: Vec<String> = (0..KEYS)
+                .map(|k| {
+                    let key = BASE_KEY as usize + k;
+                    format!(
+                        r#"{{"key":{key},"attacks":[{{"sample":"{}","loops":[[12000,36000]]}}],"releases":[{{"sample":"{}"}}]}}"#,
+                        ids[0], ids[1]
+                    )
+                })
+                .collect();
+            ranks_json.push(format!(
+                r#"{{"id":"r{r}","source":"sampled","footage":8,"low":{BASE_KEY},"high":{},"chest":"c","pipes":[{}]}}"#,
+                BASE_KEY as usize + KEYS - 1,
+                pipes_json.join(",")
+            ));
+            stops_json.push(format!(
+                r#"{{"slot":{r},"id":"s{r}","name":"Stop {r}","division":"d","ranks":[{{"rank":"r{r}"}}]}}"#
+            ));
+            initial_json.push(format!(r#""s{r}""#));
+        }
+        let doc = format!(
+            r#"{{"format":"{FORMAT}","version":1,"info":{{"id":"test.tutti-160","name":"Tutti 160"}},
+            "chests":[{{"id":"c","capacity":100000,"supply":1000000}}],
+            "divisions":[{{"id":"d","name":"Great","channel":1}}],
+            "ranks":[{}],
+            "stops":[{}],
+            "initial":[{}]}}"#,
+            ranks_json.join(","),
+            stops_json.join(","),
+            initial_json.join(",")
+        );
+        let organ = Arc::new(Organ::read(&doc).unwrap());
+        let samples = load_samples(&organ, resolve_from(&pack)).unwrap();
+        assert!(samples.streams());
+
+        let model = Model {
+            organ,
+            samples,
+            item: None,
+            missing: false,
+            pistons: Pistons::new(),
+            unplaced: None,
+            holder: Arc::default(),
+        };
+        let mut playing = model.engine(48_000.0).unwrap();
+        assert_eq!(playing.engine.stream_rings(), stream_rings());
+        assert!(playing.engine.stream_rings() >= 256, "default ring budget must be >= 256 for full tutti");
+        playing.engine.offline_switch().unwrap().set(true);
+
+        // Hold 10 keys across all 16 stops = 160 simultaneous streaming pipes!
+        let mut chord = 0u128;
+        for k in 0..KEYS {
+            chord |= 1u128 << (BASE_KEY as usize + k);
+        }
+        playing.engine.held[0] = chord;
+
+        let mut l = [0.0f32; 128];
+        let mut r = [0.0f32; 128];
+        let mut peak = 0.0f32;
+        // Render 28,000 frames (~583 ms): well past the 12,000-frame preload head into streamed loops.
+        for b in 0..(28_000 / 128) {
+            l.fill(0.0);
+            r.fill(0.0);
+            playing.engine.render(&mut l, &mut r);
+            if let Some(s) = &playing.streamer {
+                if playing.engine.take_wake() {
+                    s.wake();
+                }
+            }
+            if b == 0 {
+                assert_eq!(playing.engine.active(), 160, "all 160/160 tutti pipes must start with 0 drops");
+            }
+            for &x in l.iter().chain(&r) {
+                assert!(x.is_finite());
+                peak = peak.max(x.abs());
+            }
+        }
+        assert_eq!(playing.engine.active(), 160, "all 160/160 tutti pipes must sustain past preload with 0 underruns");
+        assert!(peak > 0.1);
+
+        // Release all 10 keys and drain all 160 streamed release tails cleanly.
+        playing.engine.held[0] = 0;
+        for _ in 0..(30_000 / 128) {
+            l.fill(0.0);
+            r.fill(0.0);
+            playing.engine.render(&mut l, &mut r);
+            if let Some(s) = &playing.streamer {
+                if playing.engine.take_wake() {
+                    s.wake();
+                }
+            }
+        }
+        assert_eq!(playing.engine.active(), 0);
     }
 
     #[test]

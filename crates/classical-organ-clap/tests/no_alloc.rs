@@ -189,3 +189,145 @@ fn process_allocates_nothing_while_streaming() {
     let after = CALLS.with(Cell::get);
     assert_eq!(after - before, 0, "streaming audio thread must allocate nothing");
 }
+
+#[test]
+fn ring_stealing_allocates_nothing() {
+    use classical_organ_convert::pack::PackBuilder;
+    use classical_organ_core::document::FORMAT;
+    use std::path::Path;
+
+    let mut builder = PackBuilder::new("no-alloc-steal");
+    let mut attack_pcm = Vec::with_capacity(48_000 * 2);
+    for i in 0..48_000 {
+        let s = (12000.0 * (std::f64::consts::TAU * 440.0 * i as f64 / 48000.0).sin()) as i16;
+        attack_pcm.push(s);
+        attack_pcm.push(s);
+    }
+    let mut release_pcm = Vec::with_capacity(24_000 * 2);
+    for i in 0..24_000 {
+        let s = (9000.0 * (std::f64::consts::TAU * 220.0 * i as f64 / 48000.0).sin()) as i16;
+        release_pcm.push(s);
+        release_pcm.push(s);
+    }
+    let attack_id = builder.add(&attack_pcm, 2, 48000).unwrap();
+    let release_id = builder.add(&release_pcm, 2, 48000).unwrap();
+    let pack_path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("no-alloc-steal-{}.osp", std::process::id()));
+    builder.write_to(&pack_path).unwrap();
+
+    let pipes_json: Vec<String> = (48..72)
+        .map(|key| {
+            format!(
+                r#"{{"key":{key},"attacks":[{{"sample":"{attack_id}","loops":[[12000,36000]]}}],"releases":[{{"sample":"{release_id}"}}]}}"#
+            )
+        })
+        .collect();
+    let doc = format!(
+        r#"{{"format":"{FORMAT}","version":1,"info":{{"id":"test.no-alloc-steal","name":"NoAllocSteal"}},
+        "chests":[{{"id":"c","capacity":100000,"supply":1000000}}],
+        "divisions":[{{"id":"d","name":"Great","channel":1}}],
+        "ranks":[{{"id":"r","source":"sampled","footage":8,"low":48,"high":71,"chest":"c","pipes":[{}]}}],
+        "stops":[{{"slot":0,"id":"s","name":"Principal 8'","division":"d","ranks":[{{"rank":"r"}}]}}],"initial":["s"]}}"#,
+        pipes_json.join(",")
+    );
+    let organ = std::sync::Arc::new(classical_organ_core::Organ::read(&doc).unwrap());
+    let pack = oscairn_sample_io::Pack::open(&pack_path).unwrap();
+    let names = organ.samples();
+    let records: Vec<_> = names
+        .iter()
+        .map(|id| {
+            let want = oscairn_sample_io::loader::parse_id(id.as_bytes()).unwrap();
+            pack.samples().find(|(sid, _)| *sid == want).unwrap().1.check().unwrap()
+        })
+        .collect();
+    let mut decoder = oscairn_sample_io::pack::Decoder::new();
+    let head = 12_000u32;
+    let views: Vec<_> = organ
+        .sample_regions()
+        .into_iter()
+        .map(|reg| {
+            let rec = &records[reg.sample];
+            let info = rec.info();
+            let frames = info.frames - reg.start;
+            let c = info.channels as usize;
+            let mut buf = vec![
+                0i16;
+                (oscairn_sample_playback::view::GUARD_PRE as usize
+                    + head as usize
+                    + oscairn_sample_playback::view::OVERREAD as usize)
+                    * c
+            ];
+            rec.read(
+                reg.start,
+                &mut buf[oscairn_sample_playback::view::GUARD_PRE as usize * c..][..head as usize * c],
+                &mut decoder,
+            )
+            .unwrap();
+            let v = oscairn_sample_playback::SampleView::new(
+                std::sync::Arc::new(buf),
+                frames,
+                head,
+                info.channels as u8,
+                info.rate as f32,
+            )
+            .unwrap();
+            match reg.looped {
+                Some((start, end)) => {
+                    let l = oscairn_sample_playback::view::Loop { start, end };
+                    v.with_loop(l, None).unwrap().with_stream(std::sync::Arc::new(
+                        oscairn_sample_io::streamer::Frames {
+                            record: rec.clone(),
+                            start: reg.start,
+                            head,
+                            stop: end,
+                            looped: Some(l),
+                            tail: false,
+                        },
+                    ))
+                }
+                None => v.with_stream(std::sync::Arc::new(oscairn_sample_io::streamer::Frames {
+                    record: rec.clone(),
+                    start: reg.start,
+                    head,
+                    stop: frames,
+                    looped: None,
+                    tail: true,
+                })),
+            }
+        })
+        .collect();
+
+    // Small 16-ring pool with 24 pipes playing & releasing: forces ring stealing & pending-stream handoff.
+    let (streamer, streams) = oscairn_sample_io::Streamer::with_capacity(16).unwrap();
+    let mut engine = classical_organ_core::Engine::with_streams(organ, views, Some(streams), 48_000.0).unwrap();
+    let (mut l, mut r) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+
+    let before = CALLS.with(Cell::get);
+    let mut chord16 = 0u128;
+    for k in 48..64 {
+        chord16 |= 1u128 << k;
+    }
+    engine.held[0] = chord16;
+    for i in 0..450 {
+        if i == 120 {
+            // Release 12 notes (keys 48..60) into streamed tails while keeping 4 held.
+            engine.held[0] = 0b1111u128 << 60;
+        }
+        if i == 170 {
+            // Press 8 new notes (keys 64..72) while 12 are releasing + 4 held (24 on 16 rings).
+            engine.held[0] = 0b1111_1111_1111u128 << 60;
+        }
+        if i == 300 {
+            // Hold all 24 notes simultaneously (forces held-voice stealing).
+            engine.held[0] = ((1u128 << 24) - 1) << 48;
+        }
+        if i == 380 {
+            engine.held[0] = 0;
+        }
+        engine.render(&mut l, &mut r);
+        if engine.take_wake() {
+            streamer.wake();
+        }
+    }
+    let after = CALLS.with(Cell::get);
+    assert_eq!(after - before, 0, "ring-stealing audio thread must allocate nothing");
+}

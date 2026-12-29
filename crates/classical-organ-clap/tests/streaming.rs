@@ -276,10 +276,11 @@ fn per_sample_fast_path_and_over_128_mib_bank_streaming() {
     choose(&p, Some(&item("small-stream", &sha('3'), &small_stream_doc))).unwrap();
     p.main_thread();
     let mem_small_stream = memory_of(&p);
+    let expected_stream_ctx =
+        (Engine::CONTEXT_BYTES + Engine::stream_context_bytes(oscairn_sample_io::default_ring_budget(256, 512))) as u64;
     assert_eq!(
-        mem_small_stream.context_bytes,
-        (Engine::CONTEXT_BYTES + Engine::STREAM_CONTEXT_BYTES) as u64,
-        "small bank with long samples must stream automatically"
+        mem_small_stream.context_bytes, expected_stream_ctx,
+        "small bank with long samples must stream automatically and report exact ring pool bytes"
     );
     let (sound, ..) = play_streamed(&mut p, 48_000, &[on(1, 60)]);
     let last_nonzero = sound.iter().rposition(|&x| x.abs() > 1e-4).unwrap_or(0);
@@ -340,9 +341,8 @@ fn per_sample_fast_path_and_over_128_mib_bank_streaming() {
 
     let mem_large = memory_of(&p);
     assert_eq!(
-        mem_large.context_bytes,
-        (Engine::CONTEXT_BYTES + Engine::STREAM_CONTEXT_BYTES) as u64,
-        "streaming organ must report stream context bytes"
+        mem_large.context_bytes, expected_stream_ctx,
+        "streaming organ must report exact stream context bytes for configured ring budget"
     );
     // 36 regions * ~12,000 frames * 4 bytes ≈ 1.7 MiB preloaded, far below the 136+ MiB total PCM!
     assert!(

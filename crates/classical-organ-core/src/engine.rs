@@ -13,7 +13,7 @@
 use alloc::{boxed::Box, collections::BTreeSet, format, string::String, sync::Arc, vec, vec::Vec};
 
 use oscairn_sample_playback::math::Real;
-use oscairn_sample_playback::stream::{OfflineSwitch, POOL_BYTES};
+use oscairn_sample_playback::stream::{pool_bytes_for, OfflineSwitch, STREAMS};
 use oscairn_sample_playback::{Heads, SampleView, Streams, Window};
 
 use crate::document::{BassCouplerMode, Coupler, Organ, Rank, Source, Stop, Wind, BASS_COUPLER_TOP};
@@ -135,6 +135,7 @@ struct Voice {
     pitch: f32,
     blow: f32,
     started: u64,
+    released_at: u64,
     random: Random,
     sound: Sound,
 }
@@ -283,9 +284,13 @@ pub struct Engine {
 impl Engine {
     /// Fixed per-instance memory for the engine struct and its pre-allocated voice pool.
     pub const CONTEXT_BYTES: usize = core::mem::size_of::<Self>() + VOICES * core::mem::size_of::<Voice>();
-    /// Additional per-instance memory when streaming from disk (ring pool + voice heads + scratch window).
-    pub const STREAM_CONTEXT_BYTES: usize =
-        POOL_BYTES + VOICES * 2 * core::mem::size_of::<Heads<4>>() + core::mem::size_of::<Window>();
+    /// Additional per-instance memory when streaming from disk with `rings` stream rings
+    /// (ring pool + voice heads + scratch window).
+    pub const fn stream_context_bytes(rings: usize) -> usize {
+        pool_bytes_for(rings) + VOICES * 2 * core::mem::size_of::<Heads<4>>() + core::mem::size_of::<Window>()
+    }
+    /// Additional per-instance memory for the default [`STREAMS`] ring pool.
+    pub const STREAM_CONTEXT_BYTES: usize = Self::stream_context_bytes(STREAMS);
 
     /// Prepares every pipe for a sample rate. `samples` is the audio of [`Organ::samples`], in that order, in memory whole.
     pub fn new(organ: Arc<Organ>, samples: Vec<SampleView>, rate: f32) -> Result<Self, String> {
@@ -420,6 +425,7 @@ impl Engine {
             pitch: 1.0,
             blow: 1.0,
             started: 0,
+            released_at: 0,
             random: Random::new(i),
             sound: Sound::Modeled(Modeled { pipe: 0, phase: 0, spoken: 0.0, chiff: 0.0, band: [0.0; 2], drift: 0.0 }),
         };
@@ -540,6 +546,10 @@ impl Engine {
     /// Returns the streaming pool's offline render switch, if this engine streams from disk.
     pub fn offline_switch(&self) -> Option<OfflineSwitch> {
         self.streams.as_ref().map(Streams::offline_switch)
+    }
+    /// Number of rings in the disk-streaming pool, or 0 when running wholly in RAM.
+    pub fn stream_rings(&self) -> usize {
+        self.streams.as_ref().map_or(0, Streams::capacity)
     }
     /// What sounds for the crescendo and Tutti beside what is drawn, joined with it.
     pub fn registration(&self) -> Registration {
@@ -884,6 +894,89 @@ impl Engine {
         self.ranks[rank].first as usize + usize::from(key - self.ranks[rank].low)
     }
 
+    /// Number of stream rings currently held by non-cut voices (`v.on && !v.cut`).
+    fn non_cut_rings(&self) -> usize {
+        self.voices[..self.top].iter().filter(|v| v.on && !v.cut).map(Voice::ring_count).sum()
+    }
+
+    /// Number of non-cut voices waiting for a stream ring (`main` only, or `main` + `tail`).
+    fn pending_rings(&self, include_tails: bool) -> usize {
+        self.voices[..self.top]
+            .iter()
+            .filter(|v| v.on && !v.cut)
+            .map(|v| match &v.sound {
+                Sound::Modeled(_) => 0,
+                Sound::Sampled(s) => {
+                    usize::from(s.main.needs_ring())
+                        + usize::from(include_tails && s.tail.as_ref().is_some_and(Play::needs_ring))
+                }
+            })
+            .sum()
+    }
+
+    /// Steals non-cut ring-holders until enough rings are free, in-flight (`RELEASED`), or fading out (`cut`)
+    /// to cover all pending streams.
+    fn ensure_ring_headroom(&mut self, exclude: Option<usize>, allow_held: bool) {
+        let Some(cap) = self.streams.as_ref().map(Streams::capacity) else { return };
+        let pending = self.pending_rings(!allow_held);
+        let mut active = self.non_cut_rings();
+        while active + pending > cap {
+            let freed = self.steal_ring(exclude, allow_held);
+            if freed == 0 {
+                break;
+            }
+            active = active.saturating_sub(freed);
+        }
+    }
+
+    /// Steals one stream ring holder for a newly starting pipe (or release tail when `allow_held` is false).
+    /// Returns the number of rings held by the stolen voice (0 if no eligible victim exists).
+    ///
+    /// Priority:
+    /// 1. Oldest (tie-break: quietest) releasing tail whose attack has finished crossfading.
+    /// 2. When `allow_held` is true: oldest/quietest releasing voice still crossfading.
+    /// 3. When `allow_held` is true: oldest/quietest held voice holding a ring.
+    ///
+    /// Marks the chosen victim `cut = true` (and `held = false`), fading it cleanly to silence in ~6 ms so its
+    /// ring is released to the I/O thread without clicks while the newcomer plays from its preloaded RAM head.
+    fn steal_ring(&mut self, exclude: Option<usize>, allow_held: bool) -> usize {
+        let mut best: Option<(u8, u64, f32, usize)> = None;
+        for (i, v) in self.voices[..self.top].iter().enumerate() {
+            if Some(i) == exclude || !v.on || v.cut || !v.holds_ring() {
+                continue;
+            }
+            let (tier, age, loud) = if !v.held {
+                if v.envelope == 0.0 {
+                    (0u8, v.released_at, v.level[0] + v.level[1])
+                } else if allow_held {
+                    (1u8, v.released_at, v.envelope * (v.level[0] + v.level[1]))
+                } else {
+                    continue;
+                }
+            } else if allow_held {
+                (2u8, v.started, v.level[0] + v.level[1])
+            } else {
+                continue;
+            };
+            let better = match best {
+                None => true,
+                Some((bt, ba, bl, _)) => (tier, age) < (bt, ba) || (tier == bt && age == ba && loud < bl),
+            };
+            if better {
+                best = Some((tier, age, loud, i));
+            }
+        }
+        if let Some((_, _, _, idx)) = best {
+            let victim = &mut self.voices[idx];
+            let rings = victim.ring_count();
+            victim.held = false;
+            victim.cut = true;
+            rings
+        } else {
+            0
+        }
+    }
+
     fn start(&mut self, organ: &Organ, rank: usize, key: u8) {
         // a free voice, else the quietest of the releasing ones; with every pipe held, the new one stays silent
         let free = self.voices[self.free..].iter().position(|v| !v.on).map(|v| v + self.free);
@@ -899,6 +992,7 @@ impl Engine {
         let voice = &mut self.voices[v];
         // a compound has no rank of its own in the organ, and is modeled
         let sampled = organ.ranks.get(rank).filter(|r| matches!(r.source, Source::Sampled(_)));
+        let mut needs_ring = false;
         let sound = match sampled {
             None => {
                 let p = &self.modeled.pipes[pipe as usize];
@@ -928,6 +1022,7 @@ impl Engine {
                 else {
                     return;
                 };
+                needs_ring = main.needs_ring();
                 Sound::Sampled(Sampled { pipe, attack: which as u8, main, tail: None, left: 1.0 })
             }
         };
@@ -960,6 +1055,7 @@ impl Engine {
         voice.level = sides.map(|side| level * side);
         voice.envelope = if matches!(sound, Sound::Sampled(_)) { 1.0 } else { 0.0 };
         voice.started = self.now;
+        voice.released_at = 0;
         voice.sound = sound;
         // a pipe that starts between two ticks starts on the wind there is
         let wind = self.chests[usize::from(voice.chest)].wind;
@@ -970,6 +1066,9 @@ impl Engine {
         }
         self.top = self.top.max(v + 1);
         self.voice_of[place] = v as u16;
+        if needs_ring {
+            self.ensure_ring_headroom(Some(v), true);
+        }
     }
 
     /// The key's end of a pipe, or its fade if the limit `spared` it.
@@ -982,13 +1081,19 @@ impl Engine {
         // at most one voice holds a pipe: the one it last started in, or none if it found none free
         let Some(voice) = Some(last).filter(ours) else { return };
         voice.held = false;
+        voice.released_at = self.now;
         voice.cut = self.cut || spared;
+        let mut needs_ring = false;
         if let (Sound::Sampled(s), false) = (&mut voice.sound, voice.cut) {
             let head = self.stream_heads.as_deref_mut().map(|h| &mut h[2 * v + 1]);
             s.tail = self.sampled[s.pipe as usize].release(self.now - voice.started).and_then(|r| {
                 // SAFETY: `self.samples` is a pinned `Box<[SampleView]>` dropped after `self.voices`.
                 unsafe { Play::release(r, &self.samples, self.streams.as_mut(), head) }
             });
+            needs_ring = s.tail.as_ref().is_some_and(Play::needs_ring);
+        }
+        if needs_ring {
+            self.ensure_ring_headroom(Some(v), false);
         }
     }
 
@@ -1080,6 +1185,11 @@ impl Engine {
         while self.top > 0 && !self.voices[self.top - 1].on {
             self.top -= 1;
         }
+        if self.streams.is_some() {
+            // Keep enough rings free, in-flight (`RELEASED`), or fading (`cut`) to cover every newly started pipe
+            // waiting for a ring, without stealing held voices when already-released rings suffice.
+            self.ensure_ring_headroom(None, true);
+        }
     }
 
     /// Up to [`TICK`] samples with the wind as it is.
@@ -1121,34 +1231,43 @@ impl Engine {
                         v.envelope -= if v.held { 0.0 } else { v.envelope * self.join_step };
                         *f = v.envelope;
                     }
+                    let acquire = !v.cut;
                     if v.held || v.envelope > 0.0 {
                         let loops = &p.attacks[usize::from(s.attack)].loops;
                         let head = self.stream_heads.as_deref_mut().map(|h| &mut h[2 * i]);
-                        s.main.add(
-                            &self.samples,
-                            loops,
-                            self.streams.as_mut(),
-                            head,
-                            self.stream_window.as_deref_mut(),
-                            &mut v.random,
-                            ratio,
-                            &mut both[..n],
-                            |k| fade[k],
-                        );
+                        // SAFETY: `self.samples` is a pinned `Box<[SampleView]>` dropped after `self.voices`.
+                        unsafe {
+                            s.main.add(
+                                &self.samples,
+                                loops,
+                                self.streams.as_mut(),
+                                head,
+                                self.stream_window.as_deref_mut(),
+                                &mut v.random,
+                                ratio,
+                                acquire,
+                                &mut both[..n],
+                                |k| fade[k],
+                            );
+                        }
                     }
                     if let Some(tail) = &mut s.tail {
                         let head = self.stream_heads.as_deref_mut().map(|h| &mut h[2 * i + 1]);
-                        tail.add(
-                            &self.samples,
-                            &[],
-                            self.streams.as_mut(),
-                            head,
-                            self.stream_window.as_deref_mut(),
-                            &mut v.random,
-                            ratio,
-                            &mut both[..n],
-                            |k| 1.0 - fade[k],
-                        );
+                        // SAFETY: `self.samples` is a pinned `Box<[SampleView]>` dropped after `self.voices`.
+                        unsafe {
+                            tail.add(
+                                &self.samples,
+                                &[],
+                                self.streams.as_mut(),
+                                head,
+                                self.stream_window.as_deref_mut(),
+                                &mut v.random,
+                                ratio,
+                                acquire,
+                                &mut both[..n],
+                                |k| 1.0 - fade[k],
+                            );
+                        }
                     }
                     if s.main.underrun() || s.tail.as_ref().is_some_and(Play::underrun) {
                         v.cut = true;
@@ -1287,6 +1406,19 @@ impl Drop for Engine {
 }
 
 impl Voice {
+    fn ring_count(&self) -> usize {
+        match &self.sound {
+            Sound::Modeled(_) => 0,
+            Sound::Sampled(s) => {
+                usize::from(s.main.holds_ring()) + usize::from(s.tail.as_ref().is_some_and(Play::holds_ring))
+            }
+        }
+    }
+
+    fn holds_ring(&self) -> bool {
+        self.ring_count() > 0
+    }
+
     /// What the wind does to it; `blow` is the level the wind gives its rank's pipes.
     fn blown(&mut self, wind: f32, tuning: f32, instability: f32, modeled: &[pipe::Pipe], blow: f32) {
         let off = wind - 1.0;
