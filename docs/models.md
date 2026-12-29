@@ -140,7 +140,7 @@ in-memory budget.
 
 - A model's samples are held in memory whole, at most 128 MiB of them.
 - A release joins its loop with a short crossfade, not matched in phase.
-- At most 1024 pipes sound at once, or fewer if the host sets a limit (`oscairn.voice-budget`). Past that, the quietest
+- At most 2048 pipes sound at once, or fewer if the host sets a limit (`oscairn.voice-budget`). Past that, the quietest
   of those dying away go first. Then whole ranks go, the ones least heard in what is played: soft flutes, strings and
   celestes before Principals, mixtures, reeds and the pedal's 16'. How much a rank is heard is worked out from its
   `level`, `harmonics` and `footage` and its swell box; a sampled rank counts by its `level`. Each key of each division

@@ -25,7 +25,7 @@ const DOCUMENT: &str = "model.json";
 const PRELOAD_SECONDS: f64 = 0.25;
 /// Default stream ring pool capacities (embedded Linux ARM/AArch64 vs desktop), capped by `OSCAIRN_MAX_STREAM_RINGS`.
 pub const EMBEDDED_STREAM_RINGS: usize = 256;
-pub const DESKTOP_STREAM_RINGS: usize = 512;
+pub const DESKTOP_STREAM_RINGS: usize = 2048;
 
 /// Active stream ring pool capacity for this platform and environment.
 pub fn stream_rings() -> usize {
