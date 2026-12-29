@@ -325,7 +325,9 @@ impl Play {
             self.frame += whole;
             if looped && self.frame >= end {
                 self.frame = start + (self.frame - end) % (end - start);
-                self.looped = draw(loops, self.frame, random);
+                if view.looped().is_none() {
+                    self.looped = draw(loops, self.frame, random);
+                }
             }
         }
     }

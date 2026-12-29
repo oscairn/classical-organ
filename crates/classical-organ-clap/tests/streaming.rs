@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Disk streaming integration tests through the CLAP plugin: small-bank RAM fast path (zero wakes),
-//! > 128 MiB model loading & streaming, and accurate `oscairn.memory` reporting.
+//! Disk streaming integration tests through the CLAP plugin: per-sample RAM fast path (zero wakes for short
+//! samples/loops), small-bank streaming for long samples, > 128 MiB model loading & streaming, and accurate
+//! `oscairn.memory` reporting.
 mod common;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
@@ -187,9 +188,36 @@ fn register_pack(path: &Path) -> Vec<String> {
     ids
 }
 
+fn play_streamed(
+    p: &mut Harness,
+    frames: usize,
+    events: &[oscairn_plugin::testing::Send],
+) -> (Vec<f32>, Vec<(i32, usize)>, i32) {
+    // Pace rendering in 1024-frame chunks (~21 ms of audio at 48 kHz) with a brief yield between chunks so the
+    // background disk thread can refill the 4096-frame ring reliably even in unthrottled release builds on busy CI runners.
+    const CHUNK: usize = 1024;
+    let mut out = Vec::with_capacity(frames);
+    let mut ended = Vec::new();
+    let mut status = -1;
+    let mut pending = events;
+    while out.len() < frames {
+        let want = CHUNK.min(frames - out.len());
+        let offset = out.len();
+        let (chunk, chunk_ended, chunk_status) = play(p, want, pending);
+        out.extend_from_slice(&chunk);
+        ended.extend(chunk_ended.into_iter().map(|(id, t)| (id, t + offset)));
+        status = chunk_status;
+        pending = &[];
+        if out.len() < frames {
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+    }
+    (out, ended, status)
+}
+
 #[test]
-fn small_bank_fast_path_and_over_128_mib_bank_streaming() {
-    // 1. Small bank (<= 64 MiB): 100% RAM-resident with ZERO disk-thread wakeups.
+fn per_sample_fast_path_and_over_128_mib_bank_streaming() {
+    // 1. Short samples & loops inside preload (<= 250 ms): 100% RAM-resident with ZERO disk-thread wakeups.
     let sweep = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sweep.osp");
     let sweep_ids = register_pack(&sweep);
     let small_doc = format!(
@@ -206,21 +234,18 @@ fn small_bank_fast_path_and_over_128_mib_bank_streaming() {
     let wakes_before = oscairn_sample_io::hooks::wakes();
     choose(&p, Some(&item("small-ram", &sha('1'), &small_doc))).unwrap();
     let mem_small = memory_of(&p);
-    assert_eq!(mem_small.context_bytes, Engine::CONTEXT_BYTES as u64, "small bank must not allocate stream pool");
+    assert_eq!(mem_small.context_bytes, Engine::CONTEXT_BYTES as u64, "short-only bank must not allocate stream pool");
     let (sound, ..) = play(&mut p, 48_000, &[on(1, 60)]);
     assert!(peak(&sound[24_000..]) > 0.01);
     let (_, ended, status) = play(&mut p, 9600, &[off(1, 60)]);
     assert_eq!((ended.len(), status), (1, CLAP_PROCESS_SLEEP));
-    assert_eq!(oscairn_sample_io::hooks::wakes(), wakes_before, "small bank must have zero disk-thread wakeups");
+    assert_eq!(oscairn_sample_io::hooks::wakes(), wakes_before, "short-only bank must have zero disk-thread wakeups");
 
-    // 2. Large bank (> 128 MiB decoded PCM): lifts the old 128 MiB cap, preloads only ~250 ms heads,
-    //    streams pipe loops and release tails via `oscairn-sample-io`, and reports accurate memory.
-    let mut builder = PackBuilder::new("large-organ-test");
-    // 1 playable stereo pipe with real tone (48,000 frames = 1 s) + 1 playable stereo release (24,000 frames = 0.5 s)
-    // + 34 distinct constant-value stereo samples of 1,000,000 frames each (4 MiB PCM each = 136 MiB total > 128 MiB!).
-    // Constant FLAC blocks compress to ~12 bytes each so the whole > 136 MiB pack builds in milliseconds!
-    let mut attack_pcm = Vec::with_capacity(48_000 * 2);
-    for i in 0..48_000 {
+    // 2. Small bank (< 1 MiB decoded PCM) with a long loop (> MAX_LOOP_BODY) and long release (> preload):
+    //    streams automatically per-sample regardless of small total bank size.
+    let mut small_stream_builder = PackBuilder::new("small-stream-test");
+    let mut attack_pcm = Vec::with_capacity(64_000 * 2);
+    for i in 0..64_000 {
         let s = (14000.0 * (std::f64::consts::TAU * 480.0 * i as f64 / 48000.0).sin()) as i16;
         attack_pcm.push(s);
         attack_pcm.push(s);
@@ -231,6 +256,55 @@ fn small_bank_fast_path_and_over_128_mib_bank_streaming() {
         release_pcm.push(s);
         release_pcm.push(s);
     }
+    let small_attack_id = small_stream_builder.add(&attack_pcm, 2, 48000).unwrap();
+    let small_release_id = small_stream_builder.add(&release_pcm, 2, 48000).unwrap();
+    assert!(small_stream_builder.pcm_bytes() < (1 << 20));
+    let small_stream_pack =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("small-stream-organ-{}.osp", std::process::id()));
+    small_stream_builder.write_to(&small_stream_pack).unwrap();
+    register_pack(&small_stream_pack);
+
+    let small_stream_doc = format!(
+        r#"{{"format":"{FORMAT}","version":1,"info":{{"id": "test.small-stream","name":"Small Stream"}},
+        "chests":[{{"id":"c","capacity":100000,"supply":1000000}}],
+        "divisions":[{{"id":"d","name":"Great","channel":1}}],
+        "ranks":[{{"id":"r","source":"sampled","footage":8,"low":60,"high":60,"chest":"c","pipes":[
+          {{"key":60,"attacks":[{{"sample":"{small_attack_id}","loops":[[12000,40000]]}}],"releases":[{{"sample":"{small_release_id}"}}]}}
+        ]}}],
+        "stops":[{{"slot":0,"id":"s","name":"Principal 8'","division":"d","ranks":[{{"rank":"r"}}]}}],"initial":["s"]}}"#
+    );
+    choose(&p, Some(&item("small-stream", &sha('3'), &small_stream_doc))).unwrap();
+    p.main_thread();
+    let mem_small_stream = memory_of(&p);
+    assert_eq!(
+        mem_small_stream.context_bytes,
+        (Engine::CONTEXT_BYTES + Engine::STREAM_CONTEXT_BYTES) as u64,
+        "small bank with long samples must stream automatically"
+    );
+    let (sound, ..) = play_streamed(&mut p, 48_000, &[on(1, 60)]);
+    let last_nonzero = sound.iter().rposition(|&x| x.abs() > 1e-4).unwrap_or(0);
+    assert!(
+        peak(&sound[30_000..]) > 0.1,
+        "small-bank streamed pipe loop must keep sounding past preload head (head={:.4}, mid={:.4}, tail={:.4}, last_nonzero={last_nonzero}, wakes={})",
+        peak(&sound[..12_000]),
+        peak(&sound[12_000..24_000]),
+        peak(&sound[30_000..]),
+        oscairn_sample_io::hooks::wakes() - wakes_before,
+    );
+    let (tail, ended, status) = play_streamed(&mut p, 30_000, &[off(1, 60)]);
+    assert!(
+        peak(&tail[14_000..20_000]) > 0.05,
+        "small-bank streamed release tail must keep sounding past preload head"
+    );
+    assert_eq!((ended.len(), status), (1, CLAP_PROCESS_SLEEP));
+    assert!(oscairn_sample_io::hooks::wakes() > wakes_before, "small-bank streamed sample must wake disk thread");
+
+    // 3. Large bank (> 128 MiB decoded PCM): lifts the old 128 MiB cap, preloads only ~250 ms heads,
+    //    streams pipe loops (> MAX_LOOP_BODY) and release tails via `oscairn-sample-io`, and reports accurate memory.
+    let mut builder = PackBuilder::new("large-organ-test");
+    // 1 playable stereo pipe with real tone (64,000 frames) + 1 playable stereo release (24,000 frames = 0.5 s)
+    // + 34 distinct constant-value stereo samples of 1,000,000 frames each (4 MiB PCM each = 136 MiB total > 128 MiB!).
+    // Constant FLAC blocks compress to ~12 bytes each so the whole > 136 MiB pack builds in milliseconds!
     let attack_id = builder.add(&attack_pcm, 2, 48000).unwrap();
     let release_id = builder.add(&release_pcm, 2, 48000).unwrap();
     let mut filler_ids = Vec::new();
@@ -246,11 +320,11 @@ fn small_bank_fast_path_and_over_128_mib_bank_streaming() {
     register_pack(&large_pack);
 
     let mut pipes_json = format!(
-        r#"{{"key":60,"attacks":[{{"sample":"{attack_id}","loops":[[12000,24000]]}}],"releases":[{{"sample":"{release_id}"}}]}}"#
+        r#"{{"key":60,"attacks":[{{"sample":"{attack_id}","loops":[[12000,40000]]}}],"releases":[{{"sample":"{release_id}"}}]}}"#
     );
     for (idx, fid) in filler_ids.iter().enumerate() {
         let key = 61 + idx;
-        pipes_json.push_str(&format!(r#",{{"key":{key},"attacks":[{{"sample":"{fid}","loops":[[12000,24000]]}}]}}"#));
+        pipes_json.push_str(&format!(r#",{{"key":{key},"attacks":[{{"sample":"{fid}","loops":[[12000,40000]]}}]}}"#));
     }
     let large_doc = format!(
         r#"{{"format":"{FORMAT}","version":1,"info":{{"id": "test.large-organ","name":"Large Organ"}},
@@ -279,9 +353,9 @@ fn small_bank_fast_path_and_over_128_mib_bank_streaming() {
 
     // Sustain key 60 well past the 250 ms preload head (12,000 frames) into the streamed loop,
     // then release into the streamed release tail (24,000 frames).
-    let (sound, ..) = play(&mut p, 48_000, &[on(1, 60)]);
+    let (sound, ..) = play_streamed(&mut p, 48_000, &[on(1, 60)]);
     assert!(peak(&sound[30_000..]) > 0.1, "streamed pipe loop must keep sounding past preload head");
-    let (tail, ended, status) = play(&mut p, 30_000, &[off(1, 60)]);
+    let (tail, ended, status) = play_streamed(&mut p, 30_000, &[off(1, 60)]);
     assert!(peak(&tail[14_000..20_000]) > 0.05, "streamed release tail must keep sounding past preload head");
     assert_eq!((ended.len(), status), (1, CLAP_PROCESS_SLEEP));
     assert!(oscairn_sample_io::hooks::wakes() > wakes_before, "streamed bank must wake disk thread");
