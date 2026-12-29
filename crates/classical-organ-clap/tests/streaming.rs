@@ -277,7 +277,7 @@ fn per_sample_fast_path_and_over_128_mib_bank_streaming() {
     p.main_thread();
     let mem_small_stream = memory_of(&p);
     let expected_stream_ctx = (Engine::CONTEXT_BYTES
-        + Engine::stream_context_bytes(oscairn_sample_io::default_ring_budget(256, 1024)))
+        + Engine::stream_context_bytes(oscairn_sample_io::default_ring_budget(256, 2048)))
         as u64;
     assert_eq!(
         mem_small_stream.context_bytes, expected_stream_ctx,

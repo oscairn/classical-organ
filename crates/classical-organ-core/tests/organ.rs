@@ -24,7 +24,7 @@ fn sounding(e: &mut Engine, id: &str) -> u128 {
 fn big_organ(spread: usize) -> Organ {
     let pipe = r#"{"kind":"flue","harmonics":[[0,[0]]],"speaking":{"ms":[[0,10]],"tilt":0},"release":[[0,20]]}"#;
     let ranks = (0..STOPS).map(|i| {
-        format!(r#"{{"id":"r{i}","source":"modeled","footage":8,"low":60,"high":61,"chest":"c","pipe":{pipe}}}"#)
+        format!(r#"{{"id":"r{i}","source":"modeled","footage":8,"low":60,"high":64,"chest":"c","pipe":{pipe}}}"#)
     });
     let stops = (0..STOPS).map(|i| {
         format!(
@@ -102,10 +102,10 @@ fn each_of_512_stops_draws_its_own_rank_on_its_own_division() {
     lift(&mut e, 511 % 8, &[60]);
     render(&mut e, 1);
     assert_eq!(e.sounding(511), 0);
-    // everything at once: more pipes than voices (3 keys * 512 stops = 1536 > 1024), and still nothing sticks
+    // everything at once: more pipes than voices (5 keys * 512 stops = 2560 > 2048), and still nothing sticks
     (0..STOPS).for_each(|s| e.controls.drawn.stops.set(s, true));
     for channel in 0..8 {
-        press(&mut e, channel, &[60, 61, 62]);
+        press(&mut e, channel, &[60, 61, 62, 63, 64]);
     }
     render(&mut e, 4800);
     assert_eq!(e.active(), classical_organ_core::engine::VOICES);

@@ -25,7 +25,7 @@ use crate::{approach, bend, compound, gain, Random, Registration};
 use crate::{CHESTS, COUPLERS, DIVISIONS, ENCLOSURES, TREMULANTS};
 
 /// Pipes sounding at once, releases included.
-pub const VOICES: usize = 1024;
+pub const VOICES: usize = 2048;
 /// Samples between two steps of the wind, the tremulants and the enclosures.
 pub const TICK: usize = 16;
 /// A pipe of level 0 dB is this loud (RMS), so that a full organ stays below full scale.
