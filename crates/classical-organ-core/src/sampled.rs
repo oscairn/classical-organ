@@ -178,6 +178,9 @@ pub struct Play {
     looped: (u32, u32),
     /// Present when reading through `oscairn-sample-playback`'s [`Reader`] (streamed or partial-head view).
     reader: Option<Reader>,
+    /// True when this view streams from disk but no ring was free at start time; plays from the preloaded RAM head
+    /// while retrying [`Reader::start`] on subsequent blocks once a stolen ring is freed by the I/O thread.
+    pending_stream: bool,
     /// Set if the stream fell behind; the engine fades the voice cleanly.
     underrun: bool,
 }
@@ -202,15 +205,24 @@ impl Play {
         };
         let view = &views[sample as usize];
         if !view.streams() && view.head() == view.frames() {
-            return Some(Self { sample, frame: 0, fraction: 0.0, looped, reader: None, underrun: false });
+            return Some(Self {
+                sample,
+                frame: 0,
+                fraction: 0.0,
+                looped,
+                reader: None,
+                pending_stream: false,
+                underrun: false,
+            });
         }
         let streams = streams?;
-        // SAFETY: caller guarantees `views` stays alive and in place until `self` is dropped/replaced.
-        let reader = unsafe { Reader::start(view, streams) }?;
         if let Some(head) = head {
             head.start(0);
         }
-        Some(Self { sample, frame: 0, fraction: 0.0, looped: (0, 0), reader: Some(reader), underrun: false })
+        // SAFETY: caller guarantees `views` stays alive and in place until `self` is dropped/replaced.
+        let reader = unsafe { Reader::start(view, streams) };
+        let pending_stream = reader.is_none();
+        Some(Self { sample, frame: 0, fraction: 0.0, looped: (0, 0), reader, pending_stream, underrun: false })
     }
 
     /// Starts a release.
@@ -231,16 +243,26 @@ impl Play {
                 fraction: 0.0,
                 looped: (0, 0),
                 reader: None,
+                pending_stream: false,
                 underrun: false,
             });
         }
         let streams = streams?;
-        // SAFETY: caller guarantees `views` stays alive and in place until `self` is dropped/replaced.
-        let reader = unsafe { Reader::start(view, streams) }?;
         if let Some(head) = head {
             head.start(0);
         }
-        Some(Self { sample: r.sample, frame: 0, fraction: 0.0, looped: (0, 0), reader: Some(reader), underrun: false })
+        // SAFETY: caller guarantees `views` stays alive and in place until `self` is dropped/replaced.
+        let reader = unsafe { Reader::start(view, streams) };
+        let pending_stream = reader.is_none();
+        Some(Self {
+            sample: r.sample,
+            frame: 0,
+            fraction: 0.0,
+            looped: (0, 0),
+            reader,
+            pending_stream,
+            underrun: false,
+        })
     }
 
     /// Releases any held stream ring back to the I/O thread.
@@ -249,12 +271,24 @@ impl Play {
             reader.stop(streams);
         }
         self.reader = None;
+        self.pending_stream = false;
+    }
+
+    /// Whether this play currently holds an active disk-stream ring.
+    pub fn holds_ring(&self) -> bool {
+        self.reader.is_some()
+    }
+
+    /// Whether this play is waiting for a freed stream ring while playing from its preloaded RAM head.
+    pub fn needs_ring(&self) -> bool {
+        self.pending_stream
     }
 
     /// Past a one-shot's last frame.
     pub fn ended(&self, views: &[SampleView]) -> bool {
         match &self.reader {
             Some(reader) => reader.ended(),
+            None if self.pending_stream => self.underrun,
             None => self.looped.0 == self.looped.1 && self.frame >= views[self.sample as usize].frames(),
         }
     }
@@ -265,23 +299,38 @@ impl Play {
     }
 
     /// Adds `gain(i)` times the sample to `out`, left and right, moving on by `ratio` times its own rate for each frame.
-    /// `loops` is its attack's.
+    /// `loops` is its attack's. When `acquire` is true and `self.pending_stream` is set, retries taking a free ring.
+    ///
+    /// # Safety
+    /// `views` must remain alive and pinned in place until `self` is dropped or replaced.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn add(
+    pub(crate) unsafe fn add(
         &mut self,
         views: &[SampleView],
         loops: &[(u32, u32)],
-        streams: Option<&mut Streams>,
-        head: Option<&mut Heads<4>>,
-        window: Option<&mut Window>,
+        mut streams: Option<&mut Streams>,
+        mut head: Option<&mut Heads<4>>,
+        mut window: Option<&mut Window>,
         random: &mut Random,
         ratio: f32,
+        acquire: bool,
         out: &mut [[f32; 2]],
         mut gain: impl FnMut(usize) -> f32,
     ) {
         let view = &views[self.sample as usize];
         let c = usize::from(view.channels());
         let step = (ratio * view.rate()).clamp(0.0, MAX_STEP);
+        if self.pending_stream && acquire && self.frame < view.head() {
+            if let (Some(s), Some(h), Some(w)) = (streams.as_deref_mut(), head.as_deref_mut(), window.as_deref_mut()) {
+                // SAFETY: caller guarantees `views` stays alive and in place until `self` is dropped/replaced.
+                if let Some(mut reader) = unsafe { Reader::start(view, s) } {
+                    h.start(0);
+                    advance_head(&mut reader, s, h, w, c, self.frame, self.fraction);
+                    self.reader = Some(reader);
+                    self.pending_stream = false;
+                }
+            }
+        }
         if let Some(reader) = &mut self.reader {
             if reader.ended() || out.is_empty() {
                 return;
@@ -301,6 +350,29 @@ impl Play {
             return;
         }
         let Some(data) = view.buffers().next() else { return };
+        if self.pending_stream {
+            let head_frames = view.head();
+            for (i, out) in out.iter_mut().enumerate() {
+                if self.frame >= head_frames {
+                    self.underrun = true;
+                    return;
+                }
+                let at = |k: u32, ch: usize| {
+                    let x = self.frame + k;
+                    f32::from(data[(GUARD_PRE as usize - 1 + x as usize) * c + ch]) * (1.0 / 32768.0)
+                };
+                let g = gain(i);
+                let left = g * cubic([at(0, 0), at(1, 0), at(2, 0), at(3, 0)], self.fraction);
+                out[0] += left;
+                out[1] +=
+                    if c == 2 { g * cubic([at(0, 1), at(1, 1), at(2, 1), at(3, 1)], self.fraction) } else { left };
+                self.fraction += step;
+                let whole = self.fraction as u32;
+                self.fraction -= whole as f32;
+                self.frame += whole;
+            }
+            return;
+        }
         let (looped, frames) = (self.looped.0 != self.looped.1, view.frames());
         for (i, out) in out.iter_mut().enumerate() {
             if !looped && self.frame >= frames {
@@ -328,6 +400,52 @@ impl Play {
                 if view.looped().is_none() {
                     self.looped = draw(loops, self.frame, random);
                 }
+            }
+        }
+    }
+}
+
+/// Advances `head` from frame 0 to `(frame, fraction)` within the resident preloaded head so a newly acquired
+/// [`Reader`] picks up seamlessly from the exact sample position played during `pending_stream`.
+fn advance_head(
+    reader: &mut Reader,
+    streams: &mut Streams,
+    head: &mut Heads<4>,
+    window: &mut Window,
+    channels: usize,
+    frame: u32,
+    fraction: f32,
+) {
+    let target = (i64::from(frame) << 32) + (f64::from(fraction) * 4_294_967_296.0 + 0.5) as i64;
+    if target <= 0 {
+        return;
+    }
+    let mut buf2 = [[Vf::zero(); PIECE]; 2];
+    let mut buf1 = [[Vf::zero(); PIECE]; 1];
+    while head.position(0) < target {
+        let rem = target - head.position(0);
+        let (n, step_f64) = if rem >= (PIECE as i64) * (32i64 << 32) {
+            (PIECE, 32.0)
+        } else if rem > (32i64 << 32) {
+            let n = ((rem >> 32) / 32).clamp(1, PIECE as i64) as usize;
+            (n, 32.0)
+        } else {
+            (1, (rem as f64) / 4_294_967_296.0)
+        };
+        head.set_step(0, step_f64, 0, true);
+        if channels == 2 {
+            let b0 = head.feed::<Hermite, 2>(0, reader, streams, n, window);
+            let bases = [b0, head.idle::<2>(1), head.idle::<2>(2), head.idle::<2>(3)];
+            // SAFETY: `bases` came from `feed`/`idle` for `Hermite`, `C = 2`, `n <= PIECE`.
+            unsafe {
+                head.fetch::<Hermite, 2>(0, n, &bases, Vf::zero, &mut buf2);
+            }
+        } else {
+            let b0 = head.feed::<Hermite, 1>(0, reader, streams, n, window);
+            let bases = [b0, head.idle::<1>(1), head.idle::<1>(2), head.idle::<1>(3)];
+            // SAFETY: `bases` came from `feed`/`idle` for `Hermite`, `C = 1`, `n <= PIECE`.
+            unsafe {
+                head.fetch::<Hermite, 1>(0, n, &bases, Vf::zero, &mut buf1);
             }
         }
     }
