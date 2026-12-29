@@ -276,8 +276,9 @@ fn per_sample_fast_path_and_over_128_mib_bank_streaming() {
     choose(&p, Some(&item("small-stream", &sha('3'), &small_stream_doc))).unwrap();
     p.main_thread();
     let mem_small_stream = memory_of(&p);
-    let expected_stream_ctx =
-        (Engine::CONTEXT_BYTES + Engine::stream_context_bytes(oscairn_sample_io::default_ring_budget(256, 512))) as u64;
+    let expected_stream_ctx = (Engine::CONTEXT_BYTES
+        + Engine::stream_context_bytes(oscairn_sample_io::default_ring_budget(256, 1024)))
+        as u64;
     assert_eq!(
         mem_small_stream.context_bytes, expected_stream_ctx,
         "small bank with long samples must stream automatically and report exact ring pool bytes"
