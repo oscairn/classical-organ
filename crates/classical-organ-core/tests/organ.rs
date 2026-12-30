@@ -875,3 +875,43 @@ fn a_voice_limit_keeps_every_key_sounding_and_gives_up_released_pipes_first() {
     render(&mut e, 64);
     assert!(of(&e, 48) == new && of(&e, 50) == new, "no limit");
 }
+
+#[test]
+fn mismatched_buffers_block_sizes_sample_rates_and_nan_inf_controls_stay_finite() {
+    let organ = std::sync::Arc::new(classical_organ_core::Organ::built_in());
+    for rate in [44_100.0f32, 48_000.0, 88_200.0, 96_000.0, 176_400.0, 192_000.0] {
+        let mut e = Engine::new(organ.clone(), vec![], rate).unwrap();
+        press(&mut e, GREAT, &[60, 64, 67]);
+        for block in [0usize, 1, 128, 4096] {
+            let (mut l, mut r) = (vec![0.0f32; block], vec![0.0f32; block]);
+            e.render(&mut l, &mut r);
+            assert!(l.iter().all(|x| x.is_finite()) && r.iter().all(|x| x.is_finite()), "rate={rate}, block={block}");
+        }
+        // Mismatched L/R buffer lengths must not panic and must stay finite.
+        let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 17]);
+        e.render(&mut l, &mut r);
+        assert!(l.iter().all(|x| x.is_finite()) && r.iter().all(|x| x.is_finite()));
+        assert!(l[17..].iter().all(|&x| x == 0.0));
+        let (mut l2, mut r2) = (vec![0.0f32; 13], vec![0.0f32; 64]);
+        e.render(&mut l2, &mut r2);
+        assert!(l2.iter().all(|x| x.is_finite()) && r2.iter().all(|x| x.is_finite()));
+        assert!(r2[13..].iter().all(|&x| x == 0.0));
+    }
+
+    // Non-finite Controls (NaN / Inf) must never poison audio output or internal state.
+    let mut e = built_in();
+    press(&mut e, GREAT, &[60]);
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        e.controls.volume_db = bad;
+        e.controls.tuning = bad;
+        e.controls.crescendo = bad;
+        e.controls.flexibility = bad;
+        e.controls.instability = bad;
+        e.controls.chiff = bad;
+        e.controls.tremulant_rate = bad;
+        e.controls.tremulant_depth = bad;
+        e.controls.shoes.fill(bad);
+        let (l, r) = render(&mut e, 512);
+        assert!(l.iter().all(|x| x.is_finite()) && r.iter().all(|x| x.is_finite()), "bad={bad:?}");
+    }
+}

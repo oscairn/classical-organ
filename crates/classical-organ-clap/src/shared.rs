@@ -71,6 +71,14 @@ impl Shared {
     pub fn main(&self) -> MutexGuard<'_, Main> {
         self.main.lock().unwrap_or_else(PoisonError::into_inner)
     }
+    /// Non-blocking lock for fallback reads when no active engine exists yet.
+    pub fn try_main(&self) -> Option<MutexGuard<'_, Main>> {
+        match self.main.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
     /// An engine for `model` at the active rate; while inactive, at one it is only checked at.
     pub fn prepare(&self, model: &Model) -> Result<Playing, String> {
         let rate = self.main().rate;

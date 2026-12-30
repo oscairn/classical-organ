@@ -191,15 +191,18 @@ pub static TABLE: [Param; COUNT] = {
 
 /// Gives the engine one parameter's value.
 pub fn apply(c: &mut Controls, id: u32, value: f64) {
+    if !value.is_finite() {
+        return;
+    }
     let (part, on) = (value as f32 / 100.0, value >= 0.5);
     match id {
-        VOLUME => c.volume_db = value as f32,
-        TUNING => c.tuning = value as f32,
-        CRESCENDO => c.crescendo = part,
+        VOLUME => c.volume_db = (value as f32).clamp(-60.0, 12.0),
+        TUNING => c.tuning = (value as f32).clamp(390.0, 470.0),
+        CRESCENDO => c.crescendo = part.clamp(0.0, 1.0),
         TUTTI => c.tutti = on,
         BASS_COUPLER => c.bass_coupler = on,
         MELODY_COUPLER => c.melody_coupler = on,
-        BASS_SPLIT => c.bass_split = value as u8,
+        BASS_SPLIT => c.bass_split = value.round().clamp(36.0, 67.0) as u8,
         BASS_MODE => {
             c.bass_mode = match value.round() as i32 {
                 1 => Some(BassCouplerMode::Lowest),
@@ -207,16 +210,16 @@ pub fn apply(c: &mut Controls, id: u32, value: f64) {
                 _ => None,
             }
         }
-        FLEXIBILITY => c.flexibility = part,
-        INSTABILITY => c.instability = part,
-        CHIFF => c.chiff = part,
-        TREMULANT_RATE => c.tremulant_rate = part,
-        TREMULANT_DEPTH => c.tremulant_depth = part,
+        FLEXIBILITY => c.flexibility = part.clamp(0.0, 2.0),
+        INSTABILITY => c.instability = part.clamp(0.0, 2.0),
+        CHIFF => c.chiff = part.clamp(0.0, 2.0),
+        TREMULANT_RATE => c.tremulant_rate = part.clamp(0.0, 2.0),
+        TREMULANT_DEPTH => c.tremulant_depth = part.clamp(0.0, 2.0),
         _ => match slot(id) {
             Some(Slot::Stop(i)) => c.drawn.stops.set(i, on),
             Some(Slot::Coupler(i)) => c.drawn.set_coupler(i, on),
             Some(Slot::Tremulant(i)) => c.drawn.set_tremulant(i, on),
-            Some(Slot::Shoe(i)) => c.shoes[i] = part,
+            Some(Slot::Shoe(i)) => c.shoes[i] = part.clamp(0.0, 1.0),
             None => {}
         },
     }
