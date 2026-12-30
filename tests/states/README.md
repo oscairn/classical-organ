@@ -19,6 +19,7 @@ against published builds.
 - `0.6.0`: v0.6.0 release (Rodgers-style No Retrigger Bass Coupler mode, RT audio hardening, and compact layout).
 - `0.7.0`: v0.7.0 release (`oscairn/samplepack` disk streaming for sampled pipe organ banks).
 - `0.7.1`: v0.7.1 release (per-sample streaming, configurable ring pool, and ring-aware voice stealing).
+- `0.7.2`: v0.7.2 release (2048 polyphony/desktop stream rings and `oscairn/samplepack@ff5e3888`).
 
 ## The files
 
