@@ -82,8 +82,17 @@ unsafe extern "C" fn create(
         table.get_extension.map_or(null(), |f| unsafe { f(plugin, id.as_ptr()) })
     };
     // SAFETY: what CLAP gives for the two ids, of an SDK that has both for every plugin with parameters.
-    let (params, state) = unsafe {
-        (*ask(CLAP_EXT_PARAMS).cast::<clap_plugin_params>(), *ask(CLAP_EXT_STATE).cast::<clap_plugin_state>())
+    let (Some(&params), Some(&state)) = (unsafe {
+        (
+            ask(CLAP_EXT_PARAMS).cast::<clap_plugin_params>().as_ref(),
+            ask(CLAP_EXT_STATE).cast::<clap_plugin_state>().as_ref(),
+        )
+    }) else {
+        if let Some(f) = table.destroy {
+            // SAFETY: the SDK's plugin, just created and never initialized.
+            unsafe { f(plugin) };
+        }
+        return null();
     };
     let shell = Shell {
         raw: clap_plugin {
@@ -115,6 +124,9 @@ fn guarded<R>(fallback: R, f: impl FnOnce() -> R) -> R {
 }
 
 unsafe extern "C" fn init(p: *const clap_plugin) -> bool {
+    if p.is_null() {
+        return false;
+    }
     // SAFETY: our plugin; the host makes no other call before this one returns (CLAP).
     let shell = unsafe { &mut *p.cast_mut().cast::<Shell>() };
     guarded(false, || {
@@ -128,6 +140,9 @@ unsafe extern "C" fn init(p: *const clap_plugin) -> bool {
 }
 
 unsafe extern "C" fn destroy(p: *const clap_plugin) {
+    if p.is_null() {
+        return;
+    }
     // SAFETY: our plugin, destroyed once (CLAP).
     let shell = unsafe { Box::from_raw(p.cast_mut().cast::<Shell>()) };
     // SAFETY: the SDK's plugin and function, as above.
@@ -140,7 +155,7 @@ unsafe extern "C" fn destroy(p: *const clap_plugin) {
 }
 
 unsafe extern "C" fn get_extension(p: *const clap_plugin, id: *const c_char) -> *const c_void {
-    if id.is_null() {
+    if p.is_null() || id.is_null() {
         return null();
     }
     // SAFETY: our plugin, and the host's NUL-terminated id.
@@ -180,6 +195,9 @@ fn names(organ: &Organ, id: u32) -> Option<(Option<&str>, String)> {
 }
 
 unsafe extern "C" fn get_info(p: *const clap_plugin, index: u32, info: *mut clap_param_info) -> bool {
+    if p.is_null() || info.is_null() {
+        return false;
+    }
     // SAFETY: our plugin.
     let shell = unsafe { shell(p) };
     // SAFETY: the SDK has `get_info` (its table was copied from a static that does).
@@ -206,6 +224,9 @@ unsafe extern "C" fn get_info(p: *const clap_plugin, index: u32, info: *mut clap
 }
 
 unsafe extern "C" fn load(p: *const clap_plugin, stream: *const clap_istream) -> bool {
+    if p.is_null() || stream.is_null() {
+        return false;
+    }
     // SAFETY: our plugin.
     let shell = unsafe { shell(p) };
     // SAFETY: the SDK's plugin, table and function, the host's stream.
@@ -222,6 +243,9 @@ unsafe extern "C" fn load(p: *const clap_plugin, stream: *const clap_istream) ->
 }
 
 unsafe extern "C" fn on_main_thread(p: *const clap_plugin) {
+    if p.is_null() {
+        return;
+    }
     // SAFETY: our plugin.
     let shell = unsafe { shell(p) };
     // SAFETY: the SDK's plugin and function.
@@ -254,11 +278,11 @@ unsafe extern "C" fn feed(_: *const clap_plugin, index: u32, info: *mut FeedInfo
 }
 
 unsafe extern "C" fn feed_read(p: *const clap_plugin, feed: clap_id, out: *mut f32, capacity: u32) -> u32 {
-    // SAFETY: our plugin.
-    let shell = unsafe { shell(p) };
-    if out.is_null() || feed >= tabs::FEEDS {
+    if p.is_null() || out.is_null() || feed >= tabs::FEEDS {
         return 0;
     }
+    // SAFETY: our plugin.
+    let shell = unsafe { shell(p) };
     guarded(0, || {
         let Some(shared) = &shell.shared else { return 0 };
         let organ = shared.main().model.organ.clone();
@@ -281,6 +305,9 @@ unsafe extern "C" fn set_item(
     message: *mut c_char,
     message_capacity: u32,
 ) -> bool {
+    if p.is_null() {
+        return false;
+    }
     // SAFETY: our plugin; the host's strings, NUL-terminated or null, and its item or null.
     let (shell, item) = unsafe { (shell(p), item.as_ref()) };
     // SAFETY: as above.
@@ -311,6 +338,9 @@ unsafe extern "C" fn get_item(
     id: *mut c_char,
     sha256: *mut c_char,
 ) -> bool {
+    if p.is_null() {
+        return false;
+    }
     // SAFETY: our plugin; the host's string, NUL-terminated or null.
     let (shell, known) = unsafe { (shell(p), !picker.is_null() && CStr::from_ptr(picker) == PICKER) };
     if !known || id.is_null() || sha256.is_null() {
@@ -384,6 +414,27 @@ impl Shell {
         if let Some(flush) = self.params.flush {
             // SAFETY: the SDK's function; the lists live through the call.
             unsafe { flush(self.plugin, &list, &out) }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffi_callbacks_reject_null_plugin_pointer() {
+        // SAFETY: testing explicit null-pointer guards in our CLAP shell callbacks.
+        unsafe {
+            assert!(!init(null()));
+            destroy(null());
+            assert!(get_extension(null(), CLAP_EXT_PARAMS.as_ptr()).is_null());
+            assert!(!get_info(null(), 0, null_mut()));
+            assert!(!load(null(), null()));
+            on_main_thread(null());
+            assert_eq!(feed_read(null(), 0, null_mut(), 0), 0);
+            assert!(!set_item(null(), null(), null(), null(), null_mut(), 0));
+            assert!(!get_item(null(), null(), null_mut(), null_mut()));
         }
     }
 }
