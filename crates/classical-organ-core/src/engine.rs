@@ -557,7 +557,8 @@ impl Engine {
         let step = if self.controls.tutti {
             steps.len()
         } else {
-            Real::round(self.controls.crescendo.clamp(0.0, 1.0) * steps.len() as f32) as usize
+            let c = finite_clamp(self.controls.crescendo, 0.0, 1.0, 0.0);
+            Real::round(c * steps.len() as f32) as usize
         };
         match step.checked_sub(1).and_then(|i| steps.get(i)) {
             Some(added) => self.controls.drawn.union(added),
@@ -610,13 +611,13 @@ impl Engine {
         }
         self.tremulants = Default::default();
         for (i, e) in self.enclosures.iter_mut().enumerate() {
-            e.position = self.controls.shoes[i];
+            e.position = finite_clamp(self.controls.shoes[i], 0.0, 1.0, 1.0);
             if let Some(spec) = self.organ.enclosures.get(i) {
                 (e.level, e.shelf) = shutters(spec.level, spec.shelf, e.position);
             }
             (e.level_step, e.shelf_step, e.state) = (0.0, 0.0, [0.0; 2]);
         }
-        (self.volume, self.volume_step) = (gain(self.controls.volume_db), 0.0);
+        (self.volume, self.volume_step) = (gain(finite_clamp(self.controls.volume_db, -60.0, 12.0, 0.0)), 0.0);
     }
 
     /// Starts and ends the pipes a change of keys, stops or `cut` asks for. [`Engine::render`] does it too: call it
@@ -633,30 +634,31 @@ impl Engine {
         registration
     }
 
-    /// Adds the next `left.len()` samples to `left` and `right` (of one length).
+    /// Adds the next `left.len().min(right.len())` samples to `left` and `right`.
     pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
-        if left.is_empty() {
+        let frames = left.len().min(right.len());
+        if frames == 0 {
             return;
         }
         let registration = self.follow();
         if self.active == 0 {
-            self.now += left.len() as u64;
+            self.now += frames as u64;
             self.rest();
             return;
         }
         let mut at = 0;
-        while at < left.len() {
+        while at < frames {
             if self.until_tick == 0 {
                 self.tick(&registration);
                 self.until_tick = TICK;
                 if self.active == 0 {
                     // the rest is silence, however the host cuts it into blocks
-                    self.now += (left.len() - at) as u64;
+                    self.now += (frames - at) as u64;
                     self.rest();
                     return;
                 }
             }
-            let n = self.until_tick.min(left.len() - at);
+            let n = self.until_tick.min(frames - at);
             self.piece(&mut left[at..at + n], &mut right[at..at + n]);
             self.until_tick -= n;
             self.now += n as u64;
@@ -1060,7 +1062,9 @@ impl Engine {
         // a pipe that starts between two ticks starts on the wind there is
         let wind = self.chests[usize::from(voice.chest)].wind;
         let blow = gain((wind - 1.0) * voice.wind.level);
-        voice.blown(wind, self.controls.tuning, self.controls.instability, &self.modeled.pipes, blow);
+        let tuning = finite_clamp(self.controls.tuning, 390.0, 470.0, 440.0);
+        let instability = finite_clamp(self.controls.instability, 0.0, 2.0, 1.0);
+        voice.blown(wind, tuning, instability, &self.modeled.pipes, blow);
         if free.is_some() {
             self.free = v + 1;
         }
@@ -1100,6 +1104,12 @@ impl Engine {
     /// One step of all that moves slowly.
     fn tick(&mut self, registration: &Registration) {
         let c = &self.controls;
+        let trem_rate = finite_clamp(c.tremulant_rate, 0.0, 2.0, 1.0);
+        let trem_depth = finite_clamp(c.tremulant_depth, 0.0, 2.0, 1.0);
+        let flexibility = finite_clamp(c.flexibility, 0.0, 2.0, 1.0);
+        let tuning = finite_clamp(c.tuning, 390.0, 470.0, 440.0);
+        let instability = finite_clamp(c.instability, 0.0, 2.0, 1.0);
+        let volume_db = finite_clamp(c.volume_db, -60.0, 12.0, 0.0);
         let dt = TICK as f32 / self.rate;
         let mut demand = [0.0f32; CHESTS];
         for v in self.voices[..self.top].iter().filter(|v| v.on && v.held) {
@@ -1108,9 +1118,9 @@ impl Engine {
         let mut shake = [0.0f32; CHESTS];
         for t in &self.organ.tremulants {
             let now = &mut self.tremulants[usize::from(t.slot)];
-            let to = if registration.tremulants >> t.slot & 1 != 0 { t.depth * c.tremulant_depth } else { 0.0 };
+            let to = if registration.tremulants >> t.slot & 1 != 0 { t.depth * trem_depth } else { 0.0 };
             now.depth += (to - now.depth) * self.trem_step;
-            now.phase += t.rate * c.tremulant_rate * dt;
+            now.phase += t.rate * trem_rate * dt;
             now.phase -= Real::floor(now.phase);
             if now.depth > 1e-5 {
                 let wave = now.depth * Real::sin(core::f32::consts::TAU * now.phase);
@@ -1123,15 +1133,16 @@ impl Engine {
             let rest = 1.0 + NOMINAL_PIPES / spec.supply;
             let flow = spec.supply * (rest - now.pressure) - demand[i] * Real::sqrt(now.pressure);
             now.pressure = (now.pressure + dt * flow / spec.capacity).clamp(0.5, 1.2);
-            now.wind = 1.0 + (now.pressure - 1.0) * c.flexibility + shake[i];
+            now.wind = 1.0 + (now.pressure - 1.0) * flexibility + shake[i];
         }
         for (now, (spec, shoe)) in self.enclosures.iter_mut().zip(self.organ.enclosures.iter().zip(c.shoes)) {
+            let shoe = finite_clamp(shoe, 0.0, 1.0, 1.0);
             now.position += (shoe - now.position) * self.shoe_step;
             let (level, shelf) = shutters(spec.level, spec.shelf, now.position);
             now.level_step = (level - now.level) / TICK as f32;
             now.shelf_step = (shelf - now.shelf) / TICK as f32;
         }
-        self.volume_step = (gain(c.volume_db) - self.volume) * self.shoe_step / TICK as f32;
+        self.volume_step = (gain(volume_db) - self.volume) * self.shoe_step / TICK as f32;
         for (i, v) in self.voices[..self.top].iter_mut().enumerate().filter(|(_, v)| v.on) {
             if v.envelope < SILENCE && !v.held {
                 v.envelope = 0.0;
@@ -1180,7 +1191,7 @@ impl Engine {
                     *blow
                 }
             };
-            v.blown(wind, c.tuning, c.instability, &self.modeled.pipes, blow);
+            v.blown(wind, tuning, instability, &self.modeled.pipes, blow);
         }
         while self.top > 0 && !self.voices[self.top - 1].on {
             self.top -= 1;
@@ -1359,12 +1370,13 @@ impl Engine {
             breath,
             decay,
         };
+        let chiff = finite_clamp(self.controls.chiff, 0.0, 2.0, 1.0);
         let mut x = [Floats::all(0.0); TICK];
         match kind {
-            3 => modeled::<true, true>(&mut l, self.controls.chiff, &mut x[..n]),
-            2 => modeled::<true, false>(&mut l, self.controls.chiff, &mut x[..n]),
-            1 => modeled::<false, true>(&mut l, self.controls.chiff, &mut x[..n]),
-            _ => modeled::<false, false>(&mut l, self.controls.chiff, &mut x[..n]),
+            3 => modeled::<true, true>(&mut l, chiff, &mut x[..n]),
+            2 => modeled::<true, false>(&mut l, chiff, &mut x[..n]),
+            1 => modeled::<false, true>(&mut l, chiff, &mut x[..n]),
+            _ => modeled::<false, false>(&mut l, chiff, &mut x[..n]),
         }
         let (phase, envelope, random) = (l.phase.array(), l.envelope.array(), l.random.array());
         let after = turn([l.low, l.high, l.spoken, l.chiff]);
@@ -1590,6 +1602,16 @@ fn shift(keys: u128, by: i8) -> u128 {
         keys.checked_shl(n).unwrap_or(0)
     } else {
         keys.checked_shr(n).unwrap_or(0)
+    }
+}
+
+/// Clamps `x` to `lo..=hi`, falling back to `fallback` when `x` is non-finite.
+#[inline(always)]
+fn finite_clamp(x: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
+    if x.is_finite() {
+        x.clamp(lo, hi)
+    } else {
+        fallback
     }
 }
 

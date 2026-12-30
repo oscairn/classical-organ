@@ -930,3 +930,27 @@ fn fast_setlist_chokes_and_midi_all_off_under_couplers_leave_zero_stuck_pipes() 
         assert_eq!((ended.len(), status, pipes(&p)), (3, CLAP_PROCESS_SLEEP, 0), "CC {cc} left stuck pipes");
     }
 }
+
+#[test]
+fn nan_inf_params_and_malformed_state_rollback_stay_clean() {
+    let mut p = plugin();
+    let set = |id, value| Send::Param { time: 0, id, value };
+    play(&mut p, 4800, &[on(1, 60)]);
+    // Non-finite parameter values must be ignored cleanly and never poison output.
+    let bad_events = [
+        set(params::VOLUME, f64::NAN),
+        set(params::TUNING, f64::INFINITY),
+        set(params::CRESCENDO, f64::NEG_INFINITY),
+        set(params::SHOE, f64::NAN),
+        set(params::FLEXIBILITY, f64::INFINITY),
+    ];
+    let (sound, _, _) = play(&mut p, 1024, &bad_events);
+    assert!(sound.iter().all(|x| x.is_finite()));
+
+    // Malformed state must fail load and leave the existing state untouched.
+    let before = p.save().unwrap();
+    for bad in [&b""[..], b"not-a-state", b"{\"model\":\"bad\"}"] {
+        assert!(!p.load(bad));
+    }
+    assert_eq!(p.save().unwrap(), before);
+}

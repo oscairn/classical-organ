@@ -133,12 +133,13 @@ cargo run --release -p oscairn-classical-organ-convert -- path/to/organ.Organ_Ha
 ```
 
 Encrypted Hauptwerk sample sets are refused. Every skipped or approximated element (such as pistons, console panels, or
-excess divisions) is listed in the conversion report, along with the total uncompressed PCM size against the 128 MiB
-in-memory budget.
+excess divisions) is listed in the conversion report, along with the total uncompressed PCM size.
 
 ## Limits today
 
-- A model's samples are held in memory whole, at most 128 MiB of them.
+- Short samples and short loops stay in RAM; longer pipe loops and release tails preload ~250 ms heads and stream from
+  disk via `oscairn-sample-io` (default ring pool: 256 on embedded Linux ARM/AArch64, 2048 on desktop, overridable via
+  `OSCAIRN_MAX_STREAM_RINGS`).
 - A release joins its loop with a short crossfade, not matched in phase.
 - At most 2048 pipes sound at once, or fewer if the host sets a limit (`oscairn.voice-budget`). Past that, the quietest
   of those dying away go first. Then whole ranks go, the ones least heard in what is played: soft flutes, strings and

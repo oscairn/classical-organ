@@ -87,9 +87,15 @@ impl ClassicalOrgan {
 
     fn recall(&mut self, i: usize, params: &Params) {
         self.adopt(params);
-        // without an engine the plugin is not active, and this is the main thread
-        let organ =
-            self.engine.as_ref().map_or_else(|| self.shared.main().model.organ.clone(), |p| p.engine.organ().clone());
+        // without an engine the plugin is not active (or failed to activate): never block on the main mutex
+        let Some(organ) = self
+            .engine
+            .as_ref()
+            .map(|p| p.engine.organ().clone())
+            .or_else(|| self.shared.try_main().map(|m| m.model.organ.clone()))
+        else {
+            return;
+        };
         // a piston neither set nor in the model moves nothing
         if let Some(general) = self.pistons[i].as_ref().or(organ.generals.get(i)) {
             for p in &TABLE {
@@ -377,6 +383,7 @@ impl Plugin for ClassicalOrgan {
             }
         }
         self.shared.chosen.store(false, Ordering::Release);
+        let split = split.filter(|s| s.is_finite()).map(|s| s.round().clamp(36.0, 67.0));
         params.set(params::BASS_SPLIT, split.unwrap_or(model.organ.bass_coupler_top.into()));
         // a sound never opens ready to overwrite a piston
         params.set(params::SET, 0.0);
