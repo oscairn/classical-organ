@@ -243,6 +243,8 @@ pub struct Engine {
     /// How much of what is asked for each rank is heard as, and the ranks by it, the most heard first.
     heard: Vec<f32>,
     order: Vec<u16>,
+    /// Pre-allocated scratch for [`Engine::fade_released`] so `resolve` never puts `VOICES` entries on the stack.
+    released: Vec<(f32, u16)>,
     resolved: (Registration, [u128; 16], [bool; 2], u8, Option<BassCouplerMode>),
     /// The key currently latched by the Bass Coupler in [`BassCouplerMode::NoRetrigger`].
     bass_latched: Option<u8>,
@@ -283,7 +285,8 @@ pub struct Engine {
 
 impl Engine {
     /// Fixed per-instance memory for the engine struct and its pre-allocated voice pool.
-    pub const CONTEXT_BYTES: usize = core::mem::size_of::<Self>() + VOICES * core::mem::size_of::<Voice>();
+    pub const CONTEXT_BYTES: usize =
+        core::mem::size_of::<Self>() + VOICES * (core::mem::size_of::<Voice>() + core::mem::size_of::<(f32, u16)>());
     /// Additional per-instance memory when streaming from disk with `rings` stream rings
     /// (ring pool + voice heads + scratch window).
     pub const fn stream_context_bytes(rings: usize) -> usize {
@@ -454,6 +457,7 @@ impl Engine {
             spared: vec![0; ranks.len()],
             heard: vec![0.0; ranks.len()],
             order: (0..ranks.len() as u16).collect(),
+            released: vec![(0.0, 0); VOICES],
             resolved: Default::default(),
             bass_latched: None,
             prev_great: 0,
@@ -879,16 +883,17 @@ impl Engine {
 
     /// Fades the quietest released pipes until at most `most` of them sound on.
     fn fade_released(&mut self, most: usize) {
-        let mut released = [(0.0f32, 0u16); VOICES];
         let mut count = 0;
         for (i, v) in self.voices[..self.top].iter().enumerate().filter(|(_, v)| v.on && !v.held && !v.cut) {
-            released[count] = (v.envelope * (v.level[0] + v.level[1]), i as u16);
+            self.released[count] = (v.envelope * (v.level[0] + v.level[1]), i as u16);
             count += 1;
         }
         if count > most {
             let fade = count - most;
-            released[..count].select_nth_unstable_by(fade - 1, |a, b| a.0.total_cmp(&b.0));
-            released[..fade].iter().for_each(|&(_, i)| self.voices[usize::from(i)].cut = true);
+            self.released[..count].select_nth_unstable_by(fade - 1, |a, b| a.0.total_cmp(&b.0));
+            for &(_, i) in &self.released[..fade] {
+                self.voices[usize::from(i)].cut = true;
+            }
         }
     }
 

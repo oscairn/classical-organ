@@ -423,7 +423,8 @@ fn advance_head(
     let mut buf2 = [[Vf::zero(); PIECE]; 2];
     let mut buf1 = [[Vf::zero(); PIECE]; 1];
     while head.position(0) < target {
-        let rem = target - head.position(0);
+        let before = head.position(0);
+        let rem = target - before;
         let (n, step_f64) = if rem >= (PIECE as i64) * (32i64 << 32) {
             (PIECE, 32.0)
         } else if rem > (32i64 << 32) {
@@ -447,6 +448,9 @@ fn advance_head(
             unsafe {
                 head.fetch::<Hermite, 1>(0, n, &bases, Vf::zero, &mut buf1);
             }
+        }
+        if head.position(0) <= before || reader.ended() {
+            break;
         }
     }
 }

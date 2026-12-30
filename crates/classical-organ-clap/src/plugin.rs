@@ -171,11 +171,24 @@ struct Saved {
 }
 
 fn read_body(body: &[u8]) -> Option<Saved> {
+    const MAX_STATE_BODY: usize = 256 * 1024;
+    if body.len() > MAX_STATE_BODY {
+        return None;
+    }
     let body: Value = serde_json::from_slice(body).ok()?;
     let text = |v: &Value| v.as_str().map(str::to_owned);
+    let safe_field =
+        |v: &Value| v.as_str().filter(|s| s.len() <= 64 && !s.chars().any(char::is_control)).map(str::to_owned);
     let item = match body.get("model")? {
         Value::Null => None,
-        m if m.get("type")? == FORMAT => Some(Item { id: text(m.get("id")?)?, sha256: text(m.get("sha256")?)? }),
+        m if m.get("type")? == FORMAT => {
+            let id = safe_field(m.get("id")?)?;
+            if id.is_empty() {
+                return None;
+            }
+            let sha256 = safe_field(m.get("sha256")?)?;
+            Some(Item { id, sha256 })
+        }
         _ => return None,
     };
     let ids = |v: &Value| Some(v.as_array()?.iter().filter_map(text).collect::<Vec<_>>());
@@ -451,5 +464,26 @@ impl Plugin for ClassicalOrgan {
             n += 1;
         }
         n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_body_rejects_oversized_empty_id_and_control_chars() {
+        let good = format!(r#"{{"model":{{"type":"{FORMAT}","id":"com.example.a","sha256":"abc"}},"drawn":[]}}"#);
+        let parsed = read_body(good.as_bytes()).expect("valid state body");
+        assert_eq!(parsed.item, Some(Item { id: "com.example.a".into(), sha256: "abc".into() }));
+
+        let empty_id = format!(r#"{{"model":{{"type":"{FORMAT}","id":"","sha256":"abc"}},"drawn":[]}}"#);
+        assert!(read_body(empty_id.as_bytes()).is_none());
+
+        let ctrl_id = format!(r#"{{"model":{{"type":"{FORMAT}","id":"bad\nid","sha256":"abc"}},"drawn":[]}}"#);
+        assert!(read_body(ctrl_id.as_bytes()).is_none());
+
+        let huge = format!("{}{good}", " ".repeat(260 * 1024));
+        assert!(read_body(huge.as_bytes()).is_none());
     }
 }
