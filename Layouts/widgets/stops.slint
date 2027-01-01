@@ -33,7 +33,7 @@ component Tab inherits Rectangle {
     // A small tab keeps room for two lines of its name.
     property <bool> narrow: root.width < 120px * Theme.font-scale;
     property <length> side: root.narrow ? 6px : Theme.pad;
-    property <length> edge: max(2px, min(Theme.pad, (root.height - root.foot - 3 * Theme.small) / 2));
+    property <length> edge: max(1px, min(Theme.pad, (root.height - root.foot - 2.4 * Theme.small) / 2));
     property <length> lamp: Theme.small * 0.75;
     background: !root.on ? Theme.surface : root.reed ? Theme.danger : Theme.accent;
     border-radius: Theme.radius;
@@ -47,7 +47,7 @@ component Tab inherits Rectangle {
         height: max(0px, root.height - 2 * root.edge - root.foot);
         text: root.name;
         color: root.on ? root.lit : Theme.ink;
-        font-size: root.width > 170px * Theme.font-scale && root.height > 72px * Theme.font-scale ? Theme.body : (root.narrow || root.tight) ? Theme.small * 0.85 : Theme.small;
+        font-size: root.width > 170px * Theme.font-scale && root.height > 72px * Theme.font-scale ? Theme.body : (root.height < 36px * Theme.font-scale ? Theme.small * 0.80 : ((root.narrow || root.tight) ? Theme.small * 0.85 : Theme.small));
         font-weight: root.on ? 700 : 400;
         wrap: word-wrap;
         overflow: elide;
@@ -94,25 +94,30 @@ export component StopTabs inherits OscairnWidget {
 
     // Slots of a block.
     property <int> tabs: 32;
-    // A block's stops are in its first slots: how many there are.
+    // A block's stops are in its first slots: how many there are (fall back to all slots before data[0] arrives).
     property <int> count: root.present(0) + root.present(1) + root.present(2) + root.present(3);
+    property <int> layout-count: root.count > 0 ? root.count : root.tabs;
     pure function there(i: int) -> int { return root.data[0][i] > 0 ? 1 : 0; }
     pure function present(q: int) -> int {
         return root.there(q * 8) + root.there(q * 8 + 1) + root.there(q * 8 + 2) + root.there(q * 8 + 3)
             + root.there(q * 8 + 4) + root.there(q * 8 + 5) + root.there(q * 8 + 6) + root.there(q * 8 + 7);
     }
-    // Tabs over twice as wide as high, and none too narrow for a name (capped at 4 columns on compact screens).
+    // Tabs balanced for touch height and readable names on compact and desktop screens.
     property <bool> compact: root.width < 720px;
-    property <length> min-tab-width: (root.compact ? 140px : 110px) * Theme.font-scale;
-    property <int> max-columns: root.compact ? 4 : 8;
-    property <int> columns: max(1, min(root.max-columns, min(Math.floor(root.width / root.min-tab-width), Math.ceil(Math.sqrt(max(1, root.count) * (root.width / max(1px, root.height)) / 2.4)))));
-    property <int> rows: max(1, Math.ceil(root.count / root.columns));
+    property <length> min-tab-width: (root.compact ? 105px : 110px) * Theme.font-scale;
+    property <int> max-columns: root.compact ? 6 : 8;
+    property <int> columns: max(1, min(root.max-columns, min(max(1, Math.floor(root.width / root.min-tab-width)), Math.ceil(Math.sqrt(root.layout-count * (root.width / max(1px, root.height)) / 2.4)))));
+    property <int> rows: max(1, Math.ceil(root.layout-count / root.columns));
+    property <float> gx: root.width > 1px ? (Theme.gap / 2) / root.width : 0.0;
+    property <float> gy: root.height > 1px ? (Theme.gap / 2) / root.height : 0.0;
 
     pure function said(i: int) -> string { return root.names[i] == "" ? "Stop " + (i + 1) : root.names[i]; }
     pure function stop(i: int) -> Stop {
         return {
-            x: Math.mod(i, root.columns) / root.columns, y: min(Math.floor(i / root.columns), root.rows - 1) / root.rows,
-            w: 1 / root.columns, h: 1 / root.rows,
+            x: max(0.0, min(0.999, Math.mod(i, root.columns) / root.columns + root.gx)),
+            y: max(0.0, min(0.999, min(Math.floor(i / root.columns), root.rows - 1) / root.rows + root.gy)),
+            w: max(0.001, 1 / root.columns - 2 * root.gx),
+            h: max(0.001, 1 / root.rows - 2 * root.gy),
             label: root.said(i),
             kind: "value", index: i
         };
