@@ -21,6 +21,7 @@ against published builds.
 - `0.7.1`: v0.7.1 release (per-sample streaming, configurable ring pool, and ring-aware voice stealing).
 - `0.7.2`: v0.7.2 release (2048 polyphony/desktop stream rings and `oscairn/samplepack@ff5e3888`).
 - `0.7.3`: v0.7.3 release (deep audit pass 1 RT hardening and `oscairn/samplepack@97a69d1`).
+- `0.7.4`: v0.7.4 release (deep audit pass 2 RT/FFI hardening and `oscairn/samplepack@d18e3b8`).
 
 ## The files
 
