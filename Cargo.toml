@@ -9,9 +9,9 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 # The SDK, at the commit oscairn/effects uses (sdk/rust/oscairn-plugin of oscairn/oscairn).
-oscairn-plugin = { git = "https://github.com/oscairn/oscairn", rev = "f04b9455f49206656079f952cb52c6675ab9a90a" }
+oscairn-plugin = { git = "https://github.com/oscairn/oscairn", rev = "489b89d7946e503361d3499258d3b9bee93950cb" }
 # The layout reader the plugin check and the UI use, at a commit that knows `titleFromModule`, hidden parameters, and widget fallback arrays (tests only).
-oscairn-layout = { git = "https://github.com/oscairn/oscairn", rev = "31c4f84fad6ed69b76015e869ed516cb50c4ca80" }
+oscairn-layout = { git = "https://github.com/oscairn/oscairn", rev = "b7674c4550a47d645d9ac7b3ec4dcbed6cdc0dca" }
 # Sample storage, pack reading, and disk streaming.
 oscairn-sample-playback = { git = "https://github.com/oscairn/samplepack", rev = "d18e3b87255794b9b0696fb271105c192e113fa6", default-features = false }
 oscairn-sample-io = { git = "https://github.com/oscairn/samplepack", rev = "d18e3b87255794b9b0696fb271105c192e113fa6" }
